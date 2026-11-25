@@ -1,5 +1,5 @@
 # Whole stack:           docker compose up -d --build     -> http://localhost:3000
-# Only the database:     docker compose up -d postgres    (run the services from the IDE)
+# Only infrastructure:    docker compose up -d postgres redis   (run the services from the IDE)
 # Stop:                  docker compose down              (add -v to wipe data)
 services:
   postgres:
@@ -21,6 +21,16 @@ services:
       timeout: 3s
       retries: 10
 
+  redis:
+    image: redis:8-alpine              # same tag as the Testcontainers image
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   user-service:
     build:
       context: .
@@ -30,10 +40,13 @@ services:
     environment:
       DB_URL: jdbc:postgresql://postgres:5432/users_db   # "postgres" = compose service name (Docker DNS)
       SPRING_PROFILES_ACTIVE: dev                        # local defaults and demo data
+      REDIS_HOST: redis
     ports:
       - "8081:8081"
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8081/actuator/health/readiness || exit 1"]
@@ -50,10 +63,13 @@ services:
     environment:
       DB_URL: jdbc:postgresql://postgres:5432/events_db
       SPRING_PROFILES_ACTIVE: dev                        # loads demo events
+      JWK_SET_URI: http://user-service:8081/.well-known/jwks.json
     ports:
       - "8082:8082"
     depends_on:
       postgres:
+        condition: service_healthy
+      user-service:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8082/actuator/health/readiness || exit 1"]

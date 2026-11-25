@@ -1,2 +1,3 @@
 com.ticketing.common.web.CommonWebAutoConfiguration
 com.ticketing.common.web.OpenApiAutoConfiguration
+com.ticketing.common.security.SecuritySupportAutoConfiguration

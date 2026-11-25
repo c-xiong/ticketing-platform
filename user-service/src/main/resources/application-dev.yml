@@ -2,3 +2,10 @@
 logging:
   level:
     org.hibernate.SQL: debug   # print every SQL statement Hibernate sends
+
+app:
+  auth:
+    # Generated on first start, kept outside the repository, reused afterwards.
+    private-key-path: ${user.home}/.ticketing-dev/jwt-private.pem
+    generate-key-if-missing: true
+    cookie-secure: false       # local development runs on plain http

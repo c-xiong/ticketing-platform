@@ -37,6 +37,17 @@
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
 
+        <!-- Security: Spring Security + JWT (Nimbus JOSE) for signing and verifying tokens. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-oauth2-resource-server</artifactId>
+        </dependency>
+        <!-- Refresh-token sessions live in Redis. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+
         <!-- Persistence: JPA/Hibernate + HikariCP pool + PostgreSQL driver. -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
