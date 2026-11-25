@@ -29,6 +29,7 @@ services:
         SERVICE: user-service
     environment:
       DB_URL: jdbc:postgresql://postgres:5432/users_db   # "postgres" = compose service name (Docker DNS)
+      SPRING_PROFILES_ACTIVE: dev                        # local defaults and demo data
     ports:
       - "8081:8081"
     depends_on:

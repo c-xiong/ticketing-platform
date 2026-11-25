@@ -1,7 +1,8 @@
 <component name="ProjectRunConfigurationManager">
-  <configuration default="false" name="UserService" type="Application" factoryName="Application">
+  <configuration default="false" name="UserService (dev)" type="Application" factoryName="Application">
     <option name="MAIN_CLASS_NAME" value="com.ticketing.user.UserServiceApplication" />
     <module name="user-service" />
+    <option name="VM_PARAMETERS" value="-Dspring.profiles.active=dev" />
     <method v="2">
       <option name="Make" enabled="true" />
     </method>

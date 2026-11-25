@@ -1,7 +1,7 @@
 <component name="ProjectRunConfigurationManager">
   <configuration default="false" name="All (IDE)" type="CompoundRunConfigurationType">
-    <toRun name="UserService" type="Application" />
     <toRun name="EventService (dev)" type="Application" />
+    <toRun name="UserService (dev)" type="Application" />
     <toRun name="Frontend (vite dev)" type="js.build_tools.npm" />
     <method v="2" />
   </configuration>

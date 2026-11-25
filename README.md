@@ -39,11 +39,11 @@ nginx serves the built frontend on port 3000 and proxies `/api/*` to the service
 docker compose up -d postgres    # only the database
 ```
 
-In IntelliJ IDEA, open the repository root and run the shared configuration **All (IDE)** from `.run/`. It starts `UserService`, `EventService (dev)` and `Frontend (vite dev)`. The app is then on http://localhost:5173. Without the IDE:
+In IntelliJ IDEA, open the repository root and run the shared configuration **All (IDE)** from `.run/`. It starts `UserService (dev)`, `EventService (dev)` and `Frontend (vite dev)`. The app is then on http://localhost:5173. Without the IDE:
 
 ```bash
 ./mvnw install -DskipTests                 # builds common into the local repo once
-./mvnw -pl user-service spring-boot:run
+./mvnw -pl user-service spring-boot:run -Dspring-boot.run.profiles=dev
 ./mvnw -pl event-service spring-boot:run -Dspring-boot.run.profiles=dev   # dev = demo data
 cd frontend && npm install && npm run dev
 ```

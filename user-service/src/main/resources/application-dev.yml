@@ -1,0 +1,4 @@
+# Local development profile: dev-only settings, never active in production.
+logging:
+  level:
+    org.hibernate.SQL: debug   # print every SQL statement Hibernate sends

@@ -1,4 +1,8 @@
+# Local development profile: dev-only settings, never active in production.
 spring:
   flyway:
     # Adds demo data on top of the real migrations.
     locations: classpath:db/migration,classpath:db/devdata
+logging:
+  level:
+    org.hibernate.SQL: debug   # print every SQL statement Hibernate sends

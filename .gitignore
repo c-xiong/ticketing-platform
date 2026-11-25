@@ -20,3 +20,5 @@ frontend/dist/
 # --- Local env ---
 .env
 *.local
+frontend/public/icons.svg
+/frontend/src/assets
