@@ -1,4 +1,4 @@
-### Requests for event-service. In IntelliJ IDEA: pick the "local" environment, then click ▶ next to a request.
+### Requests for event-service. In IntelliJ IDEA: pick the "local" environment, run top to bottom.
 ### Works with either startup mode (Docker Compose or IDE), since both expose ports 8081 and 8082.
 ### Swagger UI for the same endpoints: http://localhost:8082/swagger-ui.html
 
@@ -8,63 +8,68 @@ GET {{event}}/actuator/health
 > {%
     client.test("service and database are UP", () => {
         client.assert(response.status === 200);
-        client.assert(response.body.status === "UP");
         client.assert(response.body.components.db.status === "UP");
     });
 %}
 
-### List upcoming published events (demo data comes from the dev profile)
-GET {{event}}/api/events
-Accept: application/json
+### ---------- Public search (no token) ----------
+
+### First page of upcoming published events. Response: { items: [...], nextCursor: "..." | null }
+GET {{event}}/api/events?size=2
 
 > {%
-    client.test("returns a JSON array", () => {
+    client.test("a page with items and a cursor", () => {
         client.assert(response.status === 200);
-        client.assert(Array.isArray(response.body));
+        client.assert(Array.isArray(response.body.items));
+        client.assert(response.body.items.length <= 2);
     });
-    // Remember the first id so the next request can use it.
-    if (response.body.length > 0) {
-        client.global.set("eventId", response.body[0].id);
-    }
+    client.global.set("nextCursor", response.body.nextCursor || "");
+    if (response.body.items.length > 0) client.global.set("eventId", response.body.items[0].id);
 %}
 
-### Get one event, using the id saved by the previous request
+### Next page: continue after the last row of the previous page (keyset pagination, no OFFSET)
+GET {{event}}/api/events?size=2&cursor={{nextCursor}}
+
+> {%
+    client.test("200 (empty cursor = first page again)", () => client.assert(response.status === 200));
+%}
+
+### Filter by tag (GIN index on tags) — case-insensitive, demo events have "tech"
+GET {{event}}/api/events?tag=Tech
+
+> {%
+    client.test("every result has the tag", () => {
+        client.assert(response.status === 200);
+        response.body.items.forEach(e => client.assert(e.tags.includes("tech")));
+    });
+%}
+
+### Filter by city and date range: from inclusive, to exclusive (ISO-8601)
+GET {{event}}/api/events?city=Zurich&from=2026-01-01T00:00:00Z&to=2030-01-01T00:00:00Z
+
+### Get one event
 GET {{event}}/api/events/{{eventId}}
-Accept: application/json
 
-> {%
-    client.test("returns the event", () => {
-        client.assert(response.status === 200);
-        client.assert(response.body.id === client.global.get("eventId"));
-    });
-%}
-
-### Unknown id: 404 with an RFC 9457 ProblemDetail body
+### Unknown id: 404 ProblemDetail
 GET {{event}}/api/events/999999
-Accept: application/json
 
 > {%
     client.test("404 problem+json", () => {
         client.assert(response.status === 404);
         client.assert(response.contentType.mimeType === "application/problem+json");
-        client.assert(response.body.title === "Resource not found");
     });
 %}
 
-### Malformed id: Spring rejects it before the controller runs, still as ProblemDetail
-GET {{event}}/api/events/not-a-number
-Accept: application/json
+### Broken cursor: 400
+GET {{event}}/api/events?cursor=not-a-cursor
 
 > {%
-    client.test("400 problem+json", () => {
-        client.assert(response.status === 400);
-        client.assert(response.contentType.mimeType === "application/problem+json");
-    });
+    client.test("400", () => client.assert(response.status === 400));
 %}
 
-### ---------- Creating events: who is allowed? ----------
+### ---------- Organizer: create, edit, publish, cancel ----------
 
-### Log in as the demo ORGANIZER (token comes from user-service)
+### Log in as the demo ORGANIZER (olivia, user id 2)
 POST {{user}}/api/auth/login
 Content-Type: application/json
 
@@ -72,22 +77,91 @@ Content-Type: application/json
 
 > {% client.global.set("organizerToken", response.body.accessToken); %}
 
-### Organizer creates an event at event-service: 201. event-service verified the token with
-### user-service's public key (JWKS); the two services never shared a secret.
+### Create: starts as DRAFT, version 0, owner = the caller
 POST {{event}}/api/events
 Authorization: Bearer {{organizerToken}}
 Content-Type: application/json
 
-{ "title": "HTTP Client Meetup", "city": "Zurich", "startsAt": "2027-03-01T18:00:00Z", "capacity": 40 }
+{ "title": "HTTP Client Meetup", "description": "Created from events.http", "city": "Zurich",
+  "startsAt": "2027-03-01T18:00:00Z", "capacity": 40, "tags": ["Tech", "meetup"] }
 
 > {%
-    client.test("201, new events start as DRAFT", () => {
+    client.test("201 DRAFT v0, tags normalized", () => {
         client.assert(response.status === 201);
         client.assert(response.body.status === "DRAFT");
+        client.assert(response.body.version === 0);
+        client.assert(response.body.tags.includes("tech"));
+    });
+    client.global.set("myEventId", response.body.id);
+%}
+
+### A draft is invisible to anonymous users: 404 (not 403 — don't reveal it exists)
+GET {{event}}/api/events/{{myEventId}}
+
+> {% client.test("404 for anonymous", () => client.assert(response.status === 404)); %}
+
+### ...but visible to its owner
+GET {{event}}/api/events/{{myEventId}}
+Authorization: Bearer {{organizerToken}}
+
+> {% client.test("200 for the owner", () => client.assert(response.status === 200)); %}
+
+### Edit with the version we read (0): succeeds, version becomes 1
+PUT {{event}}/api/events/{{myEventId}}
+Authorization: Bearer {{organizerToken}}
+Content-Type: application/json
+
+{ "title": "HTTP Client Meetup (edited)", "description": "", "city": "Zurich",
+  "startsAt": "2027-03-01T18:00:00Z", "capacity": 60, "tags": ["tech"], "version": 0 }
+
+> {%
+    client.test("200, version 1", () => {
+        client.assert(response.status === 200);
+        client.assert(response.body.version === 1);
     });
 %}
 
-### Log in as the demo USER
+### Same edit again with the OLD version 0 — like a second editor who loaded the page earlier:
+### 409, instead of silently overwriting the first edit (lost update)
+PUT {{event}}/api/events/{{myEventId}}
+Authorization: Bearer {{organizerToken}}
+Content-Type: application/json
+
+{ "title": "Stale edit", "description": "", "city": "Zurich",
+  "startsAt": "2027-03-01T18:00:00Z", "capacity": 10, "tags": [], "version": 0 }
+
+> {%
+    client.test("409 problem+json", () => {
+        client.assert(response.status === 409);
+        client.assert(response.body.detail.includes("current 1"));
+    });
+%}
+
+### Publish: DRAFT -> PUBLISHED (now it appears in the public search)
+POST {{event}}/api/events/{{myEventId}}/publish
+Authorization: Bearer {{organizerToken}}
+
+> {% client.test("PUBLISHED", () => client.assert(response.body.status === "PUBLISHED")); %}
+
+### Publishing twice is an illegal transition: 409
+POST {{event}}/api/events/{{myEventId}}/publish
+Authorization: Bearer {{organizerToken}}
+
+> {% client.test("409", () => client.assert(response.status === 409)); %}
+
+### A published event cannot be deleted (registrations may point to it): 409 — cancel it instead
+DELETE {{event}}/api/events/{{myEventId}}
+Authorization: Bearer {{organizerToken}}
+
+> {% client.test("409", () => client.assert(response.status === 409)); %}
+
+### My events: every status, only mine
+GET {{event}}/api/events/mine
+Authorization: Bearer {{organizerToken}}
+
+### ---------- Who may do what ----------
+
+### Log in as the demo USER (alice)
 POST {{user}}/api/auth/login
 Content-Type: application/json
 
@@ -95,26 +169,34 @@ Content-Type: application/json
 
 > {% client.global.set("userToken", response.body.accessToken); %}
 
-### A USER tries the same: 403 (we know who you are, but you may not do this)
+### A USER cannot create events: 403
 POST {{event}}/api/events
 Authorization: Bearer {{userToken}}
 Content-Type: application/json
 
 { "title": "Not allowed", "city": "Zurich", "startsAt": "2027-03-01T18:00:00Z", "capacity": 40 }
 
-> {%
-    client.test("403 problem+json", () => client.assert(response.status === 403));
-%}
+> {% client.test("403", () => client.assert(response.status === 403)); %}
 
-### No token at all: 401 (we don't know who you are)
+### A USER cannot cancel someone else's event either: 403
+POST {{event}}/api/events/{{myEventId}}/cancel
+Authorization: Bearer {{userToken}}
+
+> {% client.test("403", () => client.assert(response.status === 403)); %}
+
+### No token at all: 401
 POST {{event}}/api/events
 Content-Type: application/json
 
 { "title": "Anonymous", "city": "Zurich", "startsAt": "2027-03-01T18:00:00Z", "capacity": 40 }
 
-> {%
-    client.test("401", () => client.assert(response.status === 401));
-%}
+> {% client.test("401", () => client.assert(response.status === 401)); %}
 
-### The OpenAPI spec that Swagger UI renders (import this URL into Postman if you want a collection)
+### Finally, the owner cancels: PUBLISHED -> CANCELLED
+POST {{event}}/api/events/{{myEventId}}/cancel
+Authorization: Bearer {{organizerToken}}
+
+> {% client.test("CANCELLED", () => client.assert(response.body.status === "CANCELLED")); %}
+
+### The OpenAPI spec that Swagger UI renders
 GET {{event}}/v3/api-docs

@@ -65,16 +65,25 @@ public class TestJwtConfiguration {
             return token(role, props.issuer(), props.audience(), Duration.ofMinutes(15));
         }
 
+        /** A valid token for a specific user id ("sub"), to test ownership. */
+        public String forUser(long userId, String role) {
+            return token(userId, role, props.issuer(), props.audience(), Duration.ofMinutes(15));
+        }
+
         public String expired(String role) {
             return token(role, props.issuer(), props.audience(), Duration.ofMinutes(-5));
         }
 
         public String token(String role, String issuer, String audience, Duration validFor) {
+            return token(42, role, issuer, audience, validFor);
+        }
+
+        public String token(long userId, String role, String issuer, String audience, Duration validFor) {
             Instant now = Instant.now();
             JwtClaimsSet claims = JwtClaimsSet.builder()
                     .issuer(issuer)
                     .audience(List.of(audience))
-                    .subject("42")
+                    .subject(Long.toString(userId))
                     .issuedAt(now.minus(Duration.ofMinutes(20)))
                     .expiresAt(now.plus(validFor))
                     .id(UUID.randomUUID().toString())

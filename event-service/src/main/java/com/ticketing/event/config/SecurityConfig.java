@@ -31,8 +31,11 @@ class SecurityConfig {
                 .csrf(csrf -> csrf.disable())   // no cookies here at all: auth is only the Authorization header
                 .authorizeHttpRequests(auth -> auth
                         // Rules are checked top to bottom; the first match wins.
+                        // Specific rules before general ones: /mine must not fall under the public GET rule.
+                        .requestMatchers(HttpMethod.GET, "/api/events/mine").hasRole("ORGANIZER")
                         .requestMatchers(HttpMethod.GET, "/api/events", "/api/events/**").permitAll()
-                        .requestMatchers(HttpMethod.POST, "/api/events").hasRole("ORGANIZER")
+                        // Every write needs ORGANIZER; EventService then checks it's the caller's own event.
+                        .requestMatchers("/api/events", "/api/events/**").hasRole("ORGANIZER")
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
                         .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         .anyRequest().authenticated())

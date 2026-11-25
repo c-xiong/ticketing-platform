@@ -8,11 +8,26 @@
 
 export interface EventSummary {
   id: number
+  ownerId: number
   title: string
+  description: string
   city: string
   startsAt: string
   capacity: number
-  status: string
+  tags: string[]
+  status: 'DRAFT' | 'PUBLISHED' | 'CANCELLED'
+  version: number
+}
+
+/** One page of keyset pagination: pass nextCursor back to get the following page. */
+export interface EventPage {
+  items: EventSummary[]
+  nextCursor: string | null
+}
+
+export interface EventFilters {
+  city?: string
+  tag?: string
 }
 
 export interface CurrentUser {
@@ -83,7 +98,13 @@ export function refresh(): Promise<boolean> {
 }
 
 export const api = {
-  listEvents: () => send('/api/events').then((r) => parse<EventSummary[]>(r)),
+  listEvents(filters: EventFilters, cursor?: string | null): Promise<EventPage> {
+    const q = new URLSearchParams({ size: '10' })
+    if (filters.city) q.set('city', filters.city)
+    if (filters.tag) q.set('tag', filters.tag)
+    if (cursor) q.set('cursor', cursor)
+    return send(`/api/events?${q}`).then((r) => parse<EventPage>(r))
+  },
   health: (service: 'user' | 'event') => send(`/health/${service}`).then((r) => parse<{ status: string }>(r)),
 
   async register(email: string, password: string): Promise<void> {
@@ -103,6 +124,10 @@ export const api = {
 
   me: () => authed<CurrentUser>('/api/users/me'),
 
-  createEvent: (event: { title: string; city: string; startsAt: string; capacity: number }) =>
+  createEvent: (event: { title: string; city: string; startsAt: string; capacity: number; tags: string[] }) =>
     authed<EventSummary>('/api/events', { method: 'POST', body: JSON.stringify(event) }),
+
+  myEvents: () => authed<EventSummary[]>('/api/events/mine'),
+  publish: (id: number) => authed<EventSummary>(`/api/events/${id}/publish`, { method: 'POST' }),
+  cancel: (id: number) => authed<EventSummary>(`/api/events/${id}/cancel`, { method: 'POST' }),
 }

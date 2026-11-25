@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -42,8 +43,9 @@ class EventApiIT {
 
     @Test
     void getExistingEventReturns200() {
-        Event saved = events.save(new Event("Test Event", "Zurich",
-                Instant.now().plus(1, ChronoUnit.DAYS), 10));
+        Event saved = new Event(7, "Test Event", "", "Zurich", Instant.now().plus(1, ChronoUnit.DAYS), 10, List.of());
+        saved.publish();
+        saved = events.save(saved);
 
         ResponseEntity<String> res = client.get().uri("/api/events/{id}", saved.getId())
                 .retrieve().toEntity(String.class);

@@ -1,0 +1,137 @@
+package com.ticketing.event.domain;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
+
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.ticketing.common.web.ConflictException;
+import com.ticketing.common.web.ResourceNotFoundException;
+import com.ticketing.event.api.EventPage;
+import com.ticketing.event.api.EventRequests.CreateEventRequest;
+import com.ticketing.event.api.EventRequests.UpdateEventRequest;
+import com.ticketing.event.api.EventResponse;
+import com.ticketing.event.search.Cursor;
+import com.ticketing.event.search.EventSearchCriteria;
+import com.ticketing.event.search.EventSearchRepository;
+
+/**
+ * Use cases for events. Authorization by role happens in SecurityConfig; this class adds the
+ * per-resource checks (is this YOUR event?) and optimistic-lock handling.
+ */
+@Service
+public class EventService {
+
+    private final EventRepository events;
+    private final EventSearchRepository search;
+    private final Clock clock;
+
+    EventService(EventRepository events, EventSearchRepository search, Clock clock) {
+        this.events = events;
+        this.search = search;
+        this.clock = clock;
+    }
+
+    // ---------- reads ----------
+
+    public EventPage searchPublished(String city, String tag, Instant from, Instant to, String cursor, int size) {
+        EventSearchCriteria criteria = new EventSearchCriteria(
+                blankToNull(city), Tags.normalize(blankToNull(tag)), from != null ? from : clock.instant(), to);
+        Cursor after = cursor == null ? null : Cursor.decode(cursor);
+
+        // Ask for one extra row: if it comes back, there is a next page. No COUNT(*) needed.
+        List<EventResponse> rows = search.search(criteria, after, size + 1);
+        boolean hasMore = rows.size() > size;
+        List<EventResponse> page = hasMore ? rows.subList(0, size) : rows;
+        String next = hasMore ? new Cursor(page.getLast().startsAt(), page.getLast().id()).encode() : null;
+        return new EventPage(page, next);
+    }
+
+    /** userId is null for anonymous callers. Someone else's draft is reported as 404, not 403: don't reveal it exists. */
+    @Transactional(readOnly = true)
+    public Event getVisible(long id, Long userId) {
+        Event event = events.findById(id).orElseThrow(() -> new ResourceNotFoundException("Event", id));
+        if (!event.isVisibleTo(userId)) {
+            throw new ResourceNotFoundException("Event", id);
+        }
+        return event;
+    }
+
+    @Transactional(readOnly = true)
+    public List<Event> listMine(long userId) {
+        return events.findTop100ByOwnerIdOrderByStartsAtAsc(userId);
+    }
+
+    // ---------- writes ----------
+
+    @Transactional
+    public Event create(long ownerId, CreateEventRequest req) {
+        return events.save(new Event(ownerId, req.title(), req.description(), req.city(),
+                req.startsAt(), req.capacity(), req.tags()));
+    }
+
+    /**
+     * Optimistic locking in two layers:
+     * 1. The client sends the version it edited. If it's not the current one, someone saved in
+     *    between, so reject instead of silently overwriting their change (lost update).
+     * 2. Between our read and our write another transaction may still commit. Hibernate's
+     *    "UPDATE ... WHERE id = ? AND version = ?" then matches 0 rows and throws; we map that to 409 too.
+     */
+    @Transactional
+    public Event update(long id, long userId, UpdateEventRequest req) {
+        Event event = loadOwned(id, userId);
+        if (event.getVersion() != req.version()) {
+            throw new ConflictException("Event was modified by someone else (your version " + req.version()
+                    + ", current " + event.getVersion() + "); reload and try again");
+        }
+        event.updateDetails(req.title(), req.description(), req.city(), req.startsAt(), req.capacity(), req.tags());
+        return flush(event);
+    }
+
+    @Transactional
+    public Event publish(long id, long userId) {
+        Event event = loadOwned(id, userId);
+        event.publish();
+        return flush(event);
+    }
+
+    @Transactional
+    public Event cancel(long id, long userId) {
+        Event event = loadOwned(id, userId);
+        event.cancel();
+        return flush(event);
+    }
+
+    @Transactional
+    public void delete(long id, long userId) {
+        Event event = loadOwned(id, userId);
+        event.assertDeletable();
+        events.delete(event);
+    }
+
+    /** Visible-but-not-yours is 403 (you can see it, you may not change it). */
+    private Event loadOwned(long id, long userId) {
+        Event event = getVisible(id, userId);
+        if (!event.isOwnedBy(userId)) {
+            throw new AccessDeniedException("Only the organizer who created this event can change it");
+        }
+        return event;
+    }
+
+    /** Write now (inside the transaction) so a version conflict surfaces here, where we can translate it. */
+    private Event flush(Event event) {
+        try {
+            return events.saveAndFlush(event);
+        } catch (ObjectOptimisticLockingFailureException e) {
+            throw new ConflictException("Event was modified concurrently; reload and try again");
+        }
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
+    }
+}

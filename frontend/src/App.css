@@ -12,3 +12,9 @@ header { display: flex; justify-content: space-between; align-items: center; fle
 .create h2 { margin: 0; font-size: 1.1rem; }
 button.link { background: none; border: none; text-decoration: underline; cursor: pointer; }
 .ok { color: #1a7f37; }
+.filters { display: flex; gap: 0.5rem; margin-bottom: 1rem; }
+.tags { font-size: 0.85rem; opacity: 0.75; }
+.badge { font-size: 0.7rem; padding: 0.1rem 0.4rem; border-radius: 4px; margin-left: 0.4rem; }
+.badge.DRAFT { background: #fff8c5; color: #7d4e00; }
+.badge.PUBLISHED { background: #dafbe1; color: #1a7f37; }
+.badge.CANCELLED { background: #ffebe9; color: #cf222e; }
