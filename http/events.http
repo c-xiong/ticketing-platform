@@ -62,5 +62,59 @@ Accept: application/json
     });
 %}
 
+### ---------- Creating events: who is allowed? ----------
+
+### Log in as the demo ORGANIZER (token comes from user-service)
+POST {{user}}/api/auth/login
+Content-Type: application/json
+
+{ "email": "olivia@example.com", "password": "password123" }
+
+> {% client.global.set("organizerToken", response.body.accessToken); %}
+
+### Organizer creates an event at event-service: 201. event-service verified the token with
+### user-service's public key (JWKS); the two services never shared a secret.
+POST {{event}}/api/events
+Authorization: Bearer {{organizerToken}}
+Content-Type: application/json
+
+{ "title": "HTTP Client Meetup", "city": "Zurich", "startsAt": "2027-03-01T18:00:00Z", "capacity": 40 }
+
+> {%
+    client.test("201, new events start as DRAFT", () => {
+        client.assert(response.status === 201);
+        client.assert(response.body.status === "DRAFT");
+    });
+%}
+
+### Log in as the demo USER
+POST {{user}}/api/auth/login
+Content-Type: application/json
+
+{ "email": "alice@example.com", "password": "password123" }
+
+> {% client.global.set("userToken", response.body.accessToken); %}
+
+### A USER tries the same: 403 (we know who you are, but you may not do this)
+POST {{event}}/api/events
+Authorization: Bearer {{userToken}}
+Content-Type: application/json
+
+{ "title": "Not allowed", "city": "Zurich", "startsAt": "2027-03-01T18:00:00Z", "capacity": 40 }
+
+> {%
+    client.test("403 problem+json", () => client.assert(response.status === 403));
+%}
+
+### No token at all: 401 (we don't know who you are)
+POST {{event}}/api/events
+Content-Type: application/json
+
+{ "title": "Anonymous", "city": "Zurich", "startsAt": "2027-03-01T18:00:00Z", "capacity": 40 }
+
+> {%
+    client.test("401", () => client.assert(response.status === 401));
+%}
+
 ### The OpenAPI spec that Swagger UI renders (import this URL into Postman if you want a collection)
 GET {{event}}/v3/api-docs

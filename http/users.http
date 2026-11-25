@@ -1,12 +1,116 @@
-### Requests for user-service. Pick the "local" environment, then click ▶.
+### Auth flow against user-service. In IntelliJ IDEA: choose the "local" environment, then run top to bottom.
+### The HTTP Client keeps cookies between requests, so the refresh_token cookie from login is
+### sent automatically to /api/auth/refresh and /api/auth/logout, exactly like a browser.
 ### Swagger UI: http://localhost:8081/swagger-ui.html
 
-### Health: status of the service and its database connection
+### Health: status of the service, its database and Redis
 GET {{user}}/actuator/health
 
 > {%
-    client.test("service and database are UP", () => {
+    client.test("service, database and Redis are UP", () => {
         client.assert(response.status === 200);
         client.assert(response.body.components.db.status === "UP");
+        client.assert(response.body.components.redis.status === "UP");
     });
 %}
+
+### Register a new account (random email, so you can run it repeatedly)
+POST {{user}}/api/auth/register
+Content-Type: application/json
+
+{ "email": "user-{{$random.uuid}}@example.com", "password": "password123" }
+
+> {%
+    client.test("201, role USER, no password in the response", () => {
+        client.assert(response.status === 201);
+        client.assert(response.body.role === "USER");
+        client.assert(response.body.passwordHash === undefined);
+    });
+%}
+
+### Same email twice: 409 Conflict (the UNIQUE constraint decides, not an "exists" check)
+POST {{user}}/api/auth/register
+Content-Type: application/json
+
+{ "email": "alice@example.com", "password": "password123" }
+
+> {%
+    client.test("409 problem+json", () => client.assert(response.status === 409));
+%}
+
+### Wrong password: 401, same body as for an unknown email
+POST {{user}}/api/auth/login
+Content-Type: application/json
+
+{ "email": "alice@example.com", "password": "wrong-password" }
+
+> {%
+    client.test("401 with WWW-Authenticate: Bearer", () => {
+        client.assert(response.status === 401);
+        client.assert(response.headers.valueOf("WWW-Authenticate") === "Bearer");
+    });
+%}
+
+### Log in as the demo USER. Look at the response headers: Set-Cookie refresh_token=...; HttpOnly; SameSite=Strict
+POST {{user}}/api/auth/login
+Content-Type: application/json
+
+{ "email": "alice@example.com", "password": "password123" }
+
+> {%
+    client.test("access token in body, refresh token only in the cookie", () => {
+        client.assert(response.status === 200);
+        client.assert(response.body.tokenType === "Bearer");
+        client.assert(response.headers.valueOf("Set-Cookie").includes("HttpOnly"));
+    });
+    client.global.set("accessToken", response.body.accessToken);
+    // Paste the token into https://jwt.io to see header (alg, kid) and claims (sub, roles, exp ...).
+%}
+
+### Who am I? Needs the access token
+GET {{user}}/api/users/me
+Authorization: Bearer {{accessToken}}
+
+> {%
+    client.test("200, alice", () => {
+        client.assert(response.status === 200);
+        client.assert(response.body.email === "alice@example.com");
+    });
+%}
+
+### Without a token: 401
+GET {{user}}/api/users/me
+
+> {%
+    client.test("401", () => client.assert(response.status === 401));
+%}
+
+### Refresh: the cookie is sent automatically; the response sets a NEW cookie (rotation)
+POST {{user}}/api/auth/refresh
+
+> {%
+    client.test("new access token", () => client.assert(response.status === 200));
+    client.global.set("accessToken", response.body.accessToken);
+%}
+
+### The public key other services use to verify tokens (n = modulus, e = exponent, kid = key id)
+GET {{user}}/.well-known/jwks.json
+
+### Log out: session deleted in Redis, cookie cleared (Max-Age=0)
+POST {{user}}/api/auth/logout
+
+> {%
+    client.test("204", () => client.assert(response.status === 204));
+%}
+
+### After logout the refresh fails
+POST {{user}}/api/auth/refresh
+
+> {%
+    client.test("401", () => client.assert(response.status === 401));
+%}
+
+### Note: the access token from before logout still works until it expires (max 15 min).
+### That is the price of stateless JWTs, and why access tokens are short-lived.
+GET {{user}}/api/users/me
+Authorization: Bearer {{accessToken}}

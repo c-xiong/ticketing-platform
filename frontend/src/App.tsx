@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react'
-import { api, type EventSummary } from './api'
+import { useCallback, useEffect, useState } from 'react'
+import { api, refresh, type CurrentUser, type EventSummary } from './api'
+import AuthPanel from './AuthPanel'
+import CreateEventForm from './CreateEventForm'
 import './App.css'
 
 type Health = 'UP' | 'DOWN' | '...'
@@ -17,12 +19,23 @@ function useHealth(service: 'user' | 'event'): Health {
 export default function App() {
   const userHealth = useHealth('user')
   const eventHealth = useHealth('event')
+  const [user, setUser] = useState<CurrentUser | null>(null)
   const [events, setEvents] = useState<EventSummary[]>([])
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
+  const loadUser = useCallback(() => {
+    api.me().then(setUser).catch(() => setUser(null))
+  }, [])
+
+  const loadEvents = useCallback(() => {
     api.listEvents().then(setEvents).catch((e: Error) => setError(e.message))
   }, [])
+
+  // On page load the in-memory access token is gone; the refresh cookie restores the session.
+  useEffect(() => {
+    refresh().then((ok) => { if (ok) loadUser() })
+    loadEvents()
+  }, [loadUser, loadEvents])
 
   return (
     <main>
@@ -33,6 +46,10 @@ export default function App() {
           <li data-status={eventHealth}>event-service: {eventHealth}</li>
         </ul>
       </header>
+
+      <AuthPanel user={user} onChange={loadUser} />
+
+      {user && <CreateEventForm onCreated={loadEvents} />}
 
       <section>
         <h2>Upcoming events</h2>

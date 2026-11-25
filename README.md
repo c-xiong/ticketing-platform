@@ -2,22 +2,24 @@
 
 An event registration and ticketing backend built for high-contention workloads: many users competing for a limited number of seats.
 
-**Stack:** Java 21 · Spring Boot 4.2 · PostgreSQL 18 · Flyway · Testcontainers · GitHub Actions · React + Vite (TypeScript)
+**Stack:** Java 21 · Spring Boot 4.2 · Spring Security (JWT) · PostgreSQL 18 · Redis 8 · Flyway · Testcontainers · GitHub Actions · React + Vite (TypeScript)
 
 ## Architecture (current)
 
 ```
 Browser ──▶ Vite dev server (:5173, proxy)
-              ├── /api/users, /api/auth ──▶ user-service  (:8081) ──▶ users_db
+              ├── /api/users, /api/auth ──▶ user-service  (:8081) ──▶ users_db, Redis (refresh sessions)
+              │                               │ signs access tokens (RS256), publishes /.well-known/jwks.json
+              │                               ▼ public keys
               └── /api/events           ──▶ event-service (:8082) ──▶ events_db
-                                                         (one PostgreSQL instance locally)
+                                              verifies tokens locally with the cached public key
 ```
 
 | Module | Purpose |
 |---|---|
-| `common` | Shared web conventions: RFC 9457 `ProblemDetail` error responses, registered via Spring Boot auto-configuration |
-| `user-service` | Users and authentication |
-| `event-service` | Events: listing, detail, capacity |
+| `common` | Shared conventions registered via Spring Boot auto-configuration: RFC 9457 `ProblemDetail` errors (including 401/403), JWT validation rules |
+| `user-service` | Registration, login, token issuing (RS256 + JWKS), rotating refresh tokens |
+| `event-service` | Events; JWT resource server (organizers create events) |
 | `frontend` | React client |
 
 Design decisions are recorded in [`docs/decisions/`](docs/decisions/). Performance results, with machine and test parameters, are in [`docs/benchmarks.md`](docs/benchmarks.md).
@@ -36,7 +38,7 @@ nginx serves the built frontend on port 3000 and proxies `/api/*` to the service
 ### Option B: services from the IDE, for development (JDK 21+, Node 22+)
 
 ```bash
-docker compose up -d postgres    # only the database
+docker compose up -d postgres redis   # only the infrastructure
 ```
 
 In IntelliJ IDEA, open the repository root and run the shared configuration **All (IDE)** from `.run/`. It starts `UserService (dev)`, `EventService (dev)` and `Frontend (vite dev)`. The app is then on http://localhost:5173. Without the IDE:
@@ -70,6 +72,14 @@ Each service publishes an OpenAPI 3 spec generated from its controllers:
 ```
 
 Integration tests (`*IT`) start a real PostgreSQL in Docker through Testcontainers. CI runs the same command on every push to `main` and on every pull request.
+
+## Authentication
+
+- **Access token:** RS256-signed JWT, 15 minutes, sent as `Authorization: Bearer`. Only user-service holds the private key; other services verify with the public key from `/.well-known/jwks.json`, so no secret is shared.
+- **Refresh token:** opaque random value, stored in Redis as a SHA-256 hash and rotated on every use. Presenting an already-used token revokes the whole session (reuse detection); rotation runs as one Lua script, so concurrent refreshes cannot both win.
+- **Browser storage:** the access token stays in memory; the refresh token is only in an `HttpOnly; SameSite=Strict; Path=/api/auth` cookie.
+- **Roles:** `USER`, `ORGANIZER`. Creating events requires `ORGANIZER`.
+- **Dev profile:** demo accounts `alice@example.com` (USER) and `olivia@example.com` (ORGANIZER), password `password123`. The signing key is generated on first start under `~/.ticketing-dev/`; in production the service refuses to start without a provided key.
 
 ## API errors
 
