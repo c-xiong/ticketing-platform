@@ -1,0 +1,76 @@
+# Whole stack:           docker compose up -d --build     -> http://localhost:3000
+# Only the database:     docker compose up -d postgres    (run the services from the IDE)
+# Stop:                  docker compose down              (add -v to wipe data)
+services:
+  postgres:
+    image: postgres:18-alpine          # same tag as the Testcontainers image
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      # PG 18 images keep data under /var/lib/postgresql/<major>/; mount the parent.
+      - pgdata:/var/lib/postgresql
+      # Runs once on an empty volume: one database per service.
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  user-service:
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args:
+        SERVICE: user-service
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/users_db   # "postgres" = compose service name (Docker DNS)
+    ports:
+      - "8081:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/actuator/health/readiness || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  event-service:
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args:
+        SERVICE: event-service
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/events_db
+      SPRING_PROFILES_ACTIVE: dev                        # loads demo events
+    ports:
+      - "8082:8082"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8082/actuator/health/readiness || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  frontend:
+    build:
+      context: frontend
+      dockerfile: ../docker/frontend.Dockerfile
+    ports:
+      - "3000:80"
+    depends_on:
+      user-service:
+        condition: service_healthy
+      event-service:
+        condition: service_healthy
+
+volumes:
+  pgdata:
