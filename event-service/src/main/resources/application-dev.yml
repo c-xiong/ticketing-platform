@@ -1,0 +1,4 @@
+spring:
+  flyway:
+    # Adds demo data on top of the real migrations.
+    locations: classpath:db/migration,classpath:db/devdata
