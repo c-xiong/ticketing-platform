@@ -28,6 +28,7 @@
         <java.version>21</java.version>
         <!-- Spring Cloud release train built against Boot 4.2.0 (for the API gateway). -->
         <spring-cloud.version>2026.0.0</spring-cloud.version>
+        <springdoc.version>3.2.1</springdoc.version>
     </properties>
 
     <dependencyManagement>
@@ -36,6 +37,12 @@
                 <groupId>com.ticketing</groupId>
                 <artifactId>common</artifactId>
                 <version>${project.version}</version>
+            </dependency>
+            <!-- OpenAPI 3 spec generated from the controllers, plus Swagger UI. -->
+            <dependency>
+                <groupId>org.springdoc</groupId>
+                <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+                <version>${springdoc.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.springframework.cloud</groupId>

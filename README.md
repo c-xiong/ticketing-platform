@@ -52,6 +52,17 @@ Options A and B use the same ports (8081, 8082), so stop one before starting the
 
 Health checks: `http://localhost:8081/actuator/health`, `http://localhost:8082/actuator/health`.
 
+## API documentation
+
+Each service publishes an OpenAPI 3 spec generated from its controllers:
+
+| Service | Swagger UI | Spec |
+|---|---|---|
+| user-service | http://localhost:8081/swagger-ui.html | `/v3/api-docs` |
+| event-service | http://localhost:8082/swagger-ui.html | `/v3/api-docs` |
+
+[`http/`](http/) holds runnable request files for the IntelliJ IDEA HTTP Client. Select the `local` environment and run them in order: they chain values (for example, an id from a list response) and assert on status codes and bodies.
+
 ## Testing
 
 ```bash

@@ -64,6 +64,16 @@ class EventApiIT {
     }
 
     @Test
+    void openApiSpecDescribesEventEndpoints() {
+        ResponseEntity<String> res = client.get().uri("/v3/api-docs").retrieve().toEntity(String.class);
+
+        assertThat(res.getStatusCode().value()).isEqualTo(200);
+        assertThat(res.getBody()).contains("\"title\":\"event-service API\"")
+                .contains("/api/events/{id}")
+                .contains("application/problem+json");
+    }
+
+    @Test
     void invalidIdTypeReturnsProblemDetail400() {
         ResponseEntity<String> res = client.get().uri("/api/events/not-a-number")
                 .retrieve().toEntity(String.class);

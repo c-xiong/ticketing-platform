@@ -1,0 +1,12 @@
+### Requests for user-service. Pick the "local" environment, then click ▶.
+### Swagger UI: http://localhost:8081/swagger-ui.html
+
+### Health: status of the service and its database connection
+GET {{user}}/actuator/health
+
+> {%
+    client.test("service and database are UP", () => {
+        client.assert(response.status === 200);
+        client.assert(response.body.components.db.status === "UP");
+    });
+%}

@@ -1,0 +1,66 @@
+### Requests for event-service. In IntelliJ IDEA: pick the "local" environment, then click ▶ next to a request.
+### Works with either startup mode (Docker Compose or IDE), since both expose ports 8081 and 8082.
+### Swagger UI for the same endpoints: http://localhost:8082/swagger-ui.html
+
+### Health: status of the service and its database connection
+GET {{event}}/actuator/health
+
+> {%
+    client.test("service and database are UP", () => {
+        client.assert(response.status === 200);
+        client.assert(response.body.status === "UP");
+        client.assert(response.body.components.db.status === "UP");
+    });
+%}
+
+### List upcoming published events (demo data comes from the dev profile)
+GET {{event}}/api/events
+Accept: application/json
+
+> {%
+    client.test("returns a JSON array", () => {
+        client.assert(response.status === 200);
+        client.assert(Array.isArray(response.body));
+    });
+    // Remember the first id so the next request can use it.
+    if (response.body.length > 0) {
+        client.global.set("eventId", response.body[0].id);
+    }
+%}
+
+### Get one event, using the id saved by the previous request
+GET {{event}}/api/events/{{eventId}}
+Accept: application/json
+
+> {%
+    client.test("returns the event", () => {
+        client.assert(response.status === 200);
+        client.assert(response.body.id === client.global.get("eventId"));
+    });
+%}
+
+### Unknown id: 404 with an RFC 9457 ProblemDetail body
+GET {{event}}/api/events/999999
+Accept: application/json
+
+> {%
+    client.test("404 problem+json", () => {
+        client.assert(response.status === 404);
+        client.assert(response.contentType.mimeType === "application/problem+json");
+        client.assert(response.body.title === "Resource not found");
+    });
+%}
+
+### Malformed id: Spring rejects it before the controller runs, still as ProblemDetail
+GET {{event}}/api/events/not-a-number
+Accept: application/json
+
+> {%
+    client.test("400 problem+json", () => {
+        client.assert(response.status === 400);
+        client.assert(response.contentType.mimeType === "application/problem+json");
+    });
+%}
+
+### The OpenAPI spec that Swagger UI renders (import this URL into Postman if you want a collection)
+GET {{event}}/v3/api-docs
