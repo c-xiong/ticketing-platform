@@ -19,6 +19,14 @@ spring:
   flyway:
     locations: classpath:db/migration
 
+app:
+  security:
+    jwt:
+      issuer: ticketing-user-service
+      audience: ticketing-api
+      # Public keys of user-service. Fetched lazily on the first request with a token, then cached.
+      jwk-set-uri: ${JWK_SET_URI:http://localhost:8081/.well-known/jwks.json}
+
 management:
   endpoints:
     web:

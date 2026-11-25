@@ -19,7 +19,7 @@ import com.ticketing.event.domain.Event;
 import com.ticketing.event.domain.EventRepository;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@Import(TestcontainersConfiguration.class)
+@Import({TestcontainersConfiguration.class, TestJwtConfiguration.class})
 class EventApiIT {
 
     @LocalServerPort

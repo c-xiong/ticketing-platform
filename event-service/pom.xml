@@ -37,6 +37,12 @@
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
 
+        <!-- Security: verifies access tokens (signature via the issuer's JWKS, plus iss/aud/exp). -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-oauth2-resource-server</artifactId>
+        </dependency>
+
         <!-- Persistence: JPA/Hibernate + HikariCP pool + PostgreSQL driver. -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
