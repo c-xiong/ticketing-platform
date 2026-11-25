@@ -19,7 +19,7 @@ Browser ──▶ Vite dev server (:5173, proxy)
 |---|---|
 | `common` | Shared conventions registered via Spring Boot auto-configuration: RFC 9457 `ProblemDetail` errors (including 401/403), JWT validation rules |
 | `user-service` | Registration, login, token issuing (RS256 + JWKS), rotating refresh tokens |
-| `event-service` | Events; JWT resource server (organizers create events) |
+| `event-service` | Event lifecycle (draft → published → cancelled), ownership, optimistic locking, keyset-paginated search |
 | `frontend` | React client |
 
 Design decisions are recorded in [`docs/decisions/`](docs/decisions/). Performance results, with machine and test parameters, are in [`docs/benchmarks.md`](docs/benchmarks.md).
@@ -80,6 +80,12 @@ Integration tests (`*IT`) start a real PostgreSQL in Docker through Testcontaine
 - **Browser storage:** the access token stays in memory; the refresh token is only in an `HttpOnly; SameSite=Strict; Path=/api/auth` cookie.
 - **Roles:** `USER`, `ORGANIZER`. Creating events requires `ORGANIZER`.
 - **Dev profile:** demo accounts `alice@example.com` (USER) and `olivia@example.com` (ORGANIZER), password `password123`. The signing key is generated on first start under `~/.ticketing-dev/`; in production the service refuses to start without a provided key.
+
+## Events
+
+- **Lifecycle:** `DRAFT → PUBLISHED → CANCELLED`; only drafts can be deleted. Only the organizer who created an event can change it, and other users' drafts are invisible (404).
+- **Search:** `GET /api/events?city=&tag=&from=&to=&size=&cursor=` returns `{ items, nextCursor }`. Keyset pagination on `(starts_at, id)`, backed by partial composite B-tree indexes and a GIN index on tags. On 100,000 rows, first pages take under 0.1 ms, and depth does not affect page time (see [benchmarks](docs/benchmarks.md)).
+- **Concurrent edits:** updates send the `version` they were based on; a stale or concurrent edit gets `409` instead of silently overwriting (optimistic locking with `@Version`).
 
 ## API errors
 

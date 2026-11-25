@@ -29,6 +29,6 @@ Only results from real runs are recorded here, each with machine, software versi
 
 **Observations:**
 
-- The partial composite B-tree indexes make first-page searches about **90–100× faster** (Q1, Q2): the index already returns rows in `(starts_at, id)` order, so the scan stops after 21 rows and needs no sort.
+- The partial composite B-tree indexes make first-page searches about **90–110× faster** (Q1, Q2): the index already returns rows in `(starts_at, id)` order, so the scan stops after 21 rows and needs no sort.
 - **Keyset vs `OFFSET` at the same depth (Q4 vs Q5, both indexed): 16.70 ms vs 0.102 ms.** `OFFSET 50000` still walks 50,021 index entries (50,265 buffers). The keyset condition `(starts_at, id) > (…)` starts the index scan at the cursor, reading 21 rows (24 buffers). `OFFSET` cost grows with depth; keyset cost stays constant.
 - For "tag + upcoming, first page" (Q3) the planner prefers walking the time-ordered B-tree and filtering tags: about 1 in 6 rows matches, so 21 matches are found within about 120 rows. The GIN index is chosen when all matching rows are needed (Q6), via a bitmap scan.
