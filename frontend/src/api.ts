@@ -41,6 +41,18 @@ export interface ProblemDetail {
   title?: string
   status?: number
   detail?: string
+  /** Machine-readable reason on some 409s: SOLD_OUT, ALREADY_REGISTERED, REGISTRATION_NOT_OPEN, BUSY */
+  code?: string
+}
+
+export interface MyRegistration {
+  id: number
+  eventId: number
+  title: string
+  city: string
+  startsAt: string
+  eventStatus: 'DRAFT' | 'PUBLISHED' | 'CANCELLED'
+  registeredAt: string
 }
 
 export class ApiError extends Error {
@@ -130,4 +142,7 @@ export const api = {
   myEvents: () => authed<EventSummary[]>('/api/events/mine'),
   publish: (id: number) => authed<EventSummary>(`/api/events/${id}/publish`, { method: 'POST' }),
   cancel: (id: number) => authed<EventSummary>(`/api/events/${id}/cancel`, { method: 'POST' }),
+
+  registerFor: (eventId: number) => authed<unknown>(`/api/events/${eventId}/registrations`, { method: 'POST' }),
+  myRegistrations: () => authed<MyRegistration[]>('/api/registrations/mine'),
 }

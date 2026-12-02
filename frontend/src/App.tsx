@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { api, refresh, type CurrentUser, type EventFilters, type EventSummary } from './api'
+import { api, ApiError, refresh, type CurrentUser, type EventFilters, type EventSummary, type MyRegistration } from './api'
 import AuthPanel from './AuthPanel'
 import CreateEventForm from './CreateEventForm'
 import MyEvents from './MyEvents'
+import MyRegistrations from './MyRegistrations'
 import './App.css'
 
 type Health = 'UP' | 'DOWN' | '...'
+
+/** What to show after clicking Register, by the backend's 409 code. */
+const registerMessages: Record<string, string> = {
+  SOLD_OUT: 'Sold out',
+  ALREADY_REGISTERED: 'You are already registered',
+  REGISTRATION_NOT_OPEN: 'Registration is closed',
+  BUSY: 'Very busy right now, please try again',
+}
 
 function useHealth(service: 'user' | 'event'): Health {
   const [status, setStatus] = useState<Health>('...')
@@ -25,6 +34,8 @@ export default function App() {
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [filters, setFilters] = useState<EventFilters>({})
   const [mine, setMine] = useState<EventSummary[]>([])
+  const [registrations, setRegistrations] = useState<MyRegistration[]>([])
+  const [registerStatus, setRegisterStatus] = useState<Record<number, string>>({})   // eventId -> message
   const [error, setError] = useState<string | null>(null)
 
   const loadUser = useCallback(() => {
@@ -54,10 +65,34 @@ export default function App() {
     loadEvents({})
   }, [loadUser, loadEvents])
 
+  const loadRegistrations = useCallback(() => {
+    api.myRegistrations().then(setRegistrations).catch(() => setRegistrations([]))
+  }, [])
+
   // MyEvents is only rendered for organizers, so there is nothing to clear when someone else logs in.
   useEffect(() => {
     if (user?.role === 'ORGANIZER') loadMine()
   }, [user, loadMine])
+
+  // Like MyEvents: only rendered while signed in, so a logout needs no clearing here.
+  useEffect(() => {
+    if (user) loadRegistrations()
+  }, [user, loadRegistrations])
+
+  /** Login or logout: the per-event messages belonged to the previous user. */
+  const onAuthChange = () => { setRegisterStatus({}); loadUser() }
+
+  async function registerFor(eventId: number) {
+    try {
+      await api.registerFor(eventId)
+      setRegisterStatus((s) => ({ ...s, [eventId]: 'Registered ✓' }))
+      loadRegistrations()
+    } catch (err) {
+      const code = err instanceof ApiError ? err.problem?.code : undefined
+      const message = (code && registerMessages[code]) ?? (err instanceof Error ? err.message : String(err))
+      setRegisterStatus((s) => ({ ...s, [eventId]: message }))
+    }
+  }
 
   function applyFilters(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -79,10 +114,11 @@ export default function App() {
         </ul>
       </header>
 
-      <AuthPanel user={user} onChange={loadUser} />
+      <AuthPanel user={user} onChange={onAuthChange} />
 
       {user && <CreateEventForm onCreated={afterChange} />}
       {user?.role === 'ORGANIZER' && <MyEvents events={mine} onChange={afterChange} />}
+      {user && <MyRegistrations registrations={registrations} />}
 
       <section>
         <h2>Upcoming events</h2>
@@ -99,6 +135,12 @@ export default function App() {
               <strong>{e.title}</strong>
               <span>{e.city} · {new Date(e.startsAt).toLocaleString()} · capacity {e.capacity}</span>
               {e.tags.length > 0 && <span className="tags">{e.tags.map((t) => `#${t}`).join(' ')}</span>}
+              {user && (
+                <span>
+                  <button onClick={() => registerFor(e.id)}>Register</button>
+                  {registerStatus[e.id] && <span className="register-status"> {registerStatus[e.id]}</span>}
+                </span>
+              )}
             </li>
           ))}
         </ul>
