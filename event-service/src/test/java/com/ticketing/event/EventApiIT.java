@@ -14,6 +14,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.client.RestClient;
 
 import com.ticketing.event.domain.Event;
@@ -29,11 +30,15 @@ class EventApiIT {
     @Autowired
     EventRepository events;
 
+    @Autowired
+    JdbcClient jdbc;
+
     RestClient client;
 
     @BeforeEach
     void setUp() {
-        events.deleteAll();
+        jdbc.sql("DELETE FROM registrations").update();   // they reference events (foreign key)
+        events.deleteAll();                                // event_seats rows go with them (ON DELETE CASCADE)
         // Don't throw on 4xx/5xx: the tests assert on status and body themselves.
         client = RestClient.builder()
                 .baseUrl("http://localhost:" + port)

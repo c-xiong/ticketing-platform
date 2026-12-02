@@ -15,6 +15,7 @@ import com.ticketing.event.api.EventPage;
 import com.ticketing.event.api.EventRequests.CreateEventRequest;
 import com.ticketing.event.api.EventRequests.UpdateEventRequest;
 import com.ticketing.event.api.EventResponse;
+import com.ticketing.event.registration.SeatRepository;
 import com.ticketing.event.search.Cursor;
 import com.ticketing.event.search.EventSearchCriteria;
 import com.ticketing.event.search.EventSearchRepository;
@@ -28,11 +29,13 @@ public class EventService {
 
     private final EventRepository events;
     private final EventSearchRepository search;
+    private final SeatRepository seats;
     private final Clock clock;
 
-    EventService(EventRepository events, EventSearchRepository search, Clock clock) {
+    EventService(EventRepository events, EventSearchRepository search, SeatRepository seats, Clock clock) {
         this.events = events;
         this.search = search;
+        this.seats = seats;
         this.clock = clock;
     }
 
@@ -70,8 +73,10 @@ public class EventService {
 
     @Transactional
     public Event create(long ownerId, CreateEventRequest req) {
-        return events.save(new Event(ownerId, req.title(), req.description(), req.city(),
+        Event event = events.save(new Event(ownerId, req.title(), req.description(), req.city(),
                 req.startsAt(), req.capacity(), req.tags()));
+        seats.create(event.getId(), event.getCapacity());   // same transaction: both rows or neither
+        return event;
     }
 
     /**
@@ -88,7 +93,12 @@ public class EventService {
             throw new ConflictException("Event was modified by someone else (your version " + req.version()
                     + ", current " + event.getVersion() + "); reload and try again");
         }
+        int capacityChange = req.capacity() - event.getCapacity();
         event.updateDetails(req.title(), req.description(), req.city(), req.startsAt(), req.capacity(), req.tags());
+        // Move the free-seat counter by the same amount; refuse to go below the seats already taken.
+        if (capacityChange != 0 && !seats.adjustRemaining(id, capacityChange)) {
+            throw new ConflictException("Capacity cannot be lower than the number of people already registered");
+        }
         return flush(event);
     }
 

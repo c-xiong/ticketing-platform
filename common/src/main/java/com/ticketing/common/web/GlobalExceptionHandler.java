@@ -34,6 +34,9 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         ProblemDetail pd = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
         pd.setType(URI.create("https://ticketing.example/problems/conflict"));
         pd.setTitle("Conflict");
+        if (ex.getCode() != null) {
+            pd.setProperty("code", ex.getCode());   // extra JSON field, e.g. "code": "SOLD_OUT"
+        }
         return pd;
     }
 

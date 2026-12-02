@@ -1,0 +1,148 @@
+### Registering for events. In IntelliJ IDEA: pick the "local" environment, run top to bottom.
+### Uses the demo accounts: olivia (ORGANIZER) creates a 1-seat event, alice (USER) takes the seat.
+
+### ---------- Setup: an event with ONE seat ----------
+
+### Log in as the demo ORGANIZER (olivia)
+POST {{user}}/api/auth/login
+Content-Type: application/json
+
+{ "email": "olivia@example.com", "password": "password123" }
+
+> {% client.global.set("organizerToken", response.body.accessToken); %}
+
+### Create an event with capacity 1
+POST {{event}}/api/events
+Authorization: Bearer {{organizerToken}}
+Content-Type: application/json
+
+{ "title": "One Seat Concert", "description": "Created from registrations.http", "city": "Basel",
+  "startsAt": "2027-04-01T19:00:00Z", "capacity": 1, "tags": ["music"] }
+
+> {%
+    client.test("201", () => client.assert(response.status === 201));
+    client.global.set("seatEventId", response.body.id);
+%}
+
+### Registering for a DRAFT: 404 (alice can't even see it yet) — log in alice first
+POST {{user}}/api/auth/login
+Content-Type: application/json
+
+{ "email": "alice@example.com", "password": "password123" }
+
+> {% client.global.set("userToken", response.body.accessToken); %}
+
+###
+POST {{event}}/api/events/{{seatEventId}}/registrations
+Authorization: Bearer {{userToken}}
+
+> {% client.test("404 for a draft", () => client.assert(response.status === 404)); %}
+
+### Publish it
+POST {{event}}/api/events/{{seatEventId}}/publish
+Authorization: Bearer {{organizerToken}}
+
+> {% client.test("PUBLISHED", () => client.assert(response.body.status === "PUBLISHED")); %}
+
+### ---------- Register ----------
+
+### Free seats before: 1 of 1 (public, no token)
+GET {{event}}/api/events/{{seatEventId}}/availability
+
+> {%
+    client.test("1 remaining", () => {
+        client.assert(response.status === 200);
+        client.assert(response.body.capacity === 1 && response.body.remaining === 1);
+    });
+%}
+
+### No token: 401
+POST {{event}}/api/events/{{seatEventId}}/registrations
+
+> {% client.test("401", () => client.assert(response.status === 401)); %}
+
+### alice registers: 201, takes the only seat
+POST {{event}}/api/events/{{seatEventId}}/registrations
+Authorization: Bearer {{userToken}}
+
+> {%
+    client.test("201 registered", () => {
+        client.assert(response.status === 201);
+        client.assert(response.body.eventId === client.global.get("seatEventId") * 1);
+    });
+%}
+
+### alice again: 409 ALREADY_REGISTERED (one registration per user — unique constraint)
+POST {{event}}/api/events/{{seatEventId}}/registrations
+Authorization: Bearer {{userToken}}
+
+> {%
+    client.test("409 ALREADY_REGISTERED", () => {
+        client.assert(response.status === 409);
+        client.assert(response.body.code === "ALREADY_REGISTERED");
+    });
+%}
+
+### Free seats after: 0
+GET {{event}}/api/events/{{seatEventId}}/availability
+
+> {% client.test("0 remaining", () => client.assert(response.body.remaining === 0)); %}
+
+### olivia (anyone signed in may register) is too late: 409 SOLD_OUT
+POST {{event}}/api/events/{{seatEventId}}/registrations
+Authorization: Bearer {{organizerToken}}
+
+> {%
+    client.test("409 SOLD_OUT", () => {
+        client.assert(response.status === 409);
+        client.assert(response.body.code === "SOLD_OUT");
+    });
+%}
+
+### alice's registrations, newest first
+GET {{event}}/api/registrations/mine
+Authorization: Bearer {{userToken}}
+
+> {%
+    client.test("contains the concert", () => {
+        client.assert(response.status === 200);
+        client.assert(response.body[0].title === "One Seat Concert");
+    });
+%}
+
+### ---------- Capacity changes ----------
+
+### Raising capacity to 3 frees 2 more seats (remaining 0 -> 2). Version is 0: publishing doesn't change it.
+### (Lowering it below the number already registered is refused with 409; see RegistrationIT.)
+PUT {{event}}/api/events/{{seatEventId}}
+Authorization: Bearer {{organizerToken}}
+Content-Type: application/json
+
+{ "title": "One Seat Concert", "description": "", "city": "Basel",
+  "startsAt": "2027-04-01T19:00:00Z", "capacity": 3, "tags": ["music"], "version": 0 }
+
+> {% client.test("200", () => client.assert(response.status === 200)); %}
+
+###
+GET {{event}}/api/events/{{seatEventId}}/availability
+
+> {% client.test("3 seats, 2 free", () => client.assert(response.body.capacity === 3 && response.body.remaining === 2)); %}
+
+### ---------- Closed events ----------
+
+### Cancel the event...
+POST {{event}}/api/events/{{seatEventId}}/cancel
+Authorization: Bearer {{organizerToken}}
+
+> {% client.test("CANCELLED", () => client.assert(response.body.status === "CANCELLED")); %}
+
+### ...then registering is closed: 409 REGISTRATION_NOT_OPEN, even though seats are free
+POST {{event}}/api/events/{{seatEventId}}/registrations
+Authorization: Bearer {{organizerToken}}
+
+> {%
+    client.test("409 REGISTRATION_NOT_OPEN", () => {
+        client.assert(response.status === 409);
+        client.assert(response.body.code === "REGISTRATION_NOT_OPEN");
+    });
+%}
