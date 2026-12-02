@@ -19,7 +19,7 @@ Browser ──▶ Vite dev server (:5173, proxy)
 |---|---|
 | `common` | Shared conventions registered via Spring Boot auto-configuration: RFC 9457 `ProblemDetail` errors (including 401/403), JWT validation rules |
 | `user-service` | Registration, login, token issuing (RS256 + JWKS), rotating refresh tokens |
-| `event-service` | Event lifecycle (draft → published → cancelled), ownership, optimistic locking, keyset-paginated search |
+| `event-service` | Event lifecycle (draft → published → cancelled), ownership, optimistic locking, keyset-paginated search, registration with limited seats |
 | `frontend` | React client |
 
 Design decisions are recorded in [`docs/decisions/`](docs/decisions/). Performance results, with machine and test parameters, are in [`docs/benchmarks.md`](docs/benchmarks.md).
@@ -86,6 +86,13 @@ Integration tests (`*IT`) start a real PostgreSQL in Docker through Testcontaine
 - **Lifecycle:** `DRAFT → PUBLISHED → CANCELLED`; only drafts can be deleted. Only the organizer who created an event can change it, and other users' drafts are invisible (404).
 - **Search:** `GET /api/events?city=&tag=&from=&to=&size=&cursor=` returns `{ items, nextCursor }`. Keyset pagination on `(starts_at, id)`, backed by partial composite B-tree indexes and a GIN index on tags. On 100,000 rows, first pages take under 0.1 ms, and depth does not affect page time (see [benchmarks](docs/benchmarks.md)).
 - **Concurrent edits:** updates send the `version` they were based on; a stale or concurrent edit gets `409` instead of silently overwriting (optimistic locking with `@Version`).
+
+## Registration
+
+- `POST /api/events/{id}/registrations` (any signed-in user) takes one seat; `GET /api/events/{id}/availability` shows free seats; `GET /api/registrations/mine` lists your registrations.
+- **No overselling, one registration per user**, under any concurrency: seats are taken with a single conditional `UPDATE … WHERE remaining > 0`, and a unique constraint on `(event_id, user_id)` rejects duplicates. Conflicts return `409` with a `code`: `SOLD_OUT`, `ALREADY_REGISTERED`, `REGISTRATION_NOT_OPEN`.
+- Pessimistic (`SELECT … FOR UPDATE`) and optimistic (version + retry) allocation are implemented for comparison, selectable with `REGISTRATION_STRATEGY`. Contention tests race 100 users for 20 seats with each one.
+- **Load test:** 1000 users registering for 100 seats at once: exactly 100 registrations every run, p95 ≈ 0.8–1.1 s on a laptop ([benchmarks](docs/benchmarks.md), [`scripts/bench/registration.sh`](scripts/bench/registration.sh), [ADR 0004](docs/decisions/0004-registration-and-seat-allocation.md)).
 
 ## API errors
 
