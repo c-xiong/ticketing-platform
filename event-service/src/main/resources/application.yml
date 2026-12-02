@@ -26,6 +26,12 @@ app:
       audience: ticketing-api
       # Public keys of user-service. Fetched lazily on the first request with a token, then cached.
       jwk-set-uri: ${JWK_SET_URI:http://localhost:8081/.well-known/jwks.json}
+  registration:
+    # How a seat is taken under concurrency: conditional (UPDATE ... WHERE remaining > 0),
+    # pessimistic (SELECT ... FOR UPDATE) or optimistic (version check + retry).
+    # All three are correct; they differ in throughput and failure modes. See docs/benchmarks.md.
+    strategy: ${REGISTRATION_STRATEGY:conditional}
+    optimistic-max-attempts: 3
 
 management:
   endpoints:

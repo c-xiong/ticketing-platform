@@ -1,5 +1,6 @@
 package com.ticketing.event.registration;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
@@ -10,8 +11,12 @@ import org.springframework.stereotype.Component;
  * Concurrent statements on the same row queue on its row lock; when one goes ahead, PostgreSQL
  * re-checks "remaining > 0" against the latest committed value (Read Committed), so the last
  * seat is given out exactly once and everyone after that gets 0 rows.
+ *
+ * The default strategy: correct, one round trip, and the row lock is held only for one statement
+ * plus the registration insert.
  */
 @Component
+@ConditionalOnProperty(name = "app.registration.strategy", havingValue = "conditional", matchIfMissing = true)
 class ConditionalUpdateSeatAllocator implements SeatAllocator {
 
     private final JdbcClient jdbc;
