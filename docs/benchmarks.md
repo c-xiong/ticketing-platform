@@ -71,3 +71,48 @@ Only results from real runs are recorded here, each with machine, software versi
 - **Connection setup causes the outliers:** k6 `http_req_connecting` max was 1023 ms (conditional run 1) and 3003 ms (optimistic run 2). Those are TCP SYN retransmission timeouts (1 s, then +2 s): the listen backlog (macOS `somaxconn` = 128, Tomcat `accept-count` default 100) overflows, and dropped connection attempts are retried. That is why optimistic run 2 has a 3021 ms burst with a 1196 ms slowest request.
 - **Connection pool 10 → 40 did not help** (side runs, same parameters): conditional p95 975 / 922 / 845 ms, pessimistic p95 1171 / 1298 / 1092 ms, optimistic p95 1294 / 1088 / 1164 ms (still 0 BUSY). The database pool is not the bottleneck here. Raising it to 50 for both services hit PostgreSQL's `max_connections` = 100 ("too many clients"): pool size × instances must fit the server limit.
 - Not measured yet: a sustained load (constant arrival rate) that would show where each strategy saturates, and server-side timings per request.
+
+## 2026-12-06 — Event reads with and without the Redis cache
+
+**Script:** [`scripts/bench/event-read.sh`](../scripts/bench/event-read.sh) with [`event-read-k6.js`](../scripts/bench/event-read-k6.js). Own database (`events_read`, recreated) seeded with **1000 published events**; Redis database 6, flushed before each cache setting.
+
+**Scenario:** k6 `constant-vus`, **50 VUs for 30 s** per run, no think time. Two read types:
+- **detail** = `GET /api/events/{id}`, id uniformly random among the 1000 events (cache-aside, one key per event).
+- **homepage** = `GET /api/events` (first page of 20 upcoming events, the same for every visitor; logically expiring entry).
+
+For each setting (`CACHE_ENABLED=false`, then `true`) and read type: a 10 s warm-up, then 3 measured runs.
+
+**Setup:** event-service as a jar on the host (Java 22.0.2 runtime, Tomcat defaults, Hikari pool 10); PostgreSQL 18.7 and Redis 8.12.0 in Docker (OrbStack); k6 2.4.0 in Docker via `host.docker.internal`; the machine above. Latencies are k6 `http_req_duration`.
+
+| Cache | Read | Run | Req/s | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | non-200 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| off | detail | 1 | 6142 | 6.63 | 19.10 | 33.02 | 225 | 0 |
+| off | detail | 2 | 6861 | 6.48 | 14.53 | 21.25 | 310 | 0 |
+| off | detail | 3 | 5869 | 7.52 | 17.73 | 26.00 | 390 | 0 |
+| off | homepage | 1 | 4334 | 9.82 | 25.07 | 39.88 | 346 | 0 |
+| off | homepage | 2 | 4535 | 9.35 | 23.20 | 37.84 | 489 | 0 |
+| off | homepage | 3 | 4380 | 9.54 | 23.41 | 37.26 | 286 | 0 |
+| on | detail | 1 | 8082 | 4.74 | 9.47 | 15.27 | 3499 | 0 |
+| on | detail | 2 | 10437 | 3.31 | 6.60 | 10.37 | 2970 | 0 |
+| on | detail | 3 | 11935 | 3.13 | 6.41 | 9.82 | 1814 | 0 |
+| on | homepage | 1 | 6298 | 4.86 | 9.78 | 18.98 | 3216 | 0 |
+| on | homepage | 2 | 7925 | 4.39 | 8.87 | 15.11 | 3451 | 0 |
+| on | homepage | 3 | 6591 | 4.82 | 10.54 | 22.44 | 3222 | 0 |
+
+**Median of the 3 runs (each column separately):**
+
+| Read | Cache | Req/s | p50 (ms) | p95 (ms) | p99 (ms) |
+|---|---|---:|---:|---:|---:|
+| detail | off | 6142 | 6.63 | 17.73 | 26.00 |
+| detail | on | 10437 | 3.31 | 6.60 | 10.37 |
+| homepage | off | 4380 | 9.54 | 23.41 | 37.84 |
+| homepage | on | 6591 | 4.82 | 9.78 | 18.98 |
+
+**Detail cache hit rate** over all cached detail runs (warm-up included), from `/actuator/metrics/cache.gets`: 983 090 hits, 1000 misses, **99.8 %**. The 1000 misses are the first read of each event.
+
+**Observations:**
+
+- **With the cache:** detail reads went from 6142 to 10437 req/s (×1.7) and p95 from 17.7 to 6.6 ms; the homepage from 4380 to 6591 req/s (×1.5) and p95 from 23.4 to 9.8 ms. No errors in any run.
+- **The gain is smaller than "Redis is 100× faster than PostgreSQL" suggests**: the data set (1000 rows) fits in PostgreSQL's memory, and a cached request still pays for HTTP, the security filter chain, a Redis round trip and JSON (de)serialization. The homepage entry is about 10 KB of JSON that is parsed and re-serialized on every hit; caching the serialized response would cut that.
+- **Max latency rises to about 2–3.5 s with the cache on.** Those are single outliers, at p99 and below everything is faster. They look like the TCP SYN retransmission timeouts seen in the registration benchmark (≈1 s steps), but k6 keeps connections alive here, so that is a guess; not investigated further.
+- An earlier run of the same script (before the metrics endpoint was reachable, so without hit rate) gave similar detail numbers (cache off 5627–6344, on 7227–11249 req/s) but a smaller homepage gain (cache off 4039–6214, on 4392–5996 req/s). Run-to-run spread on this laptop is large; treat the ratios as rough.
