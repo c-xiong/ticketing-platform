@@ -34,6 +34,7 @@ class SecurityConfig {
                         // Specific rules before general ones: /mine must not fall under the public GET rule.
                         .requestMatchers(HttpMethod.GET, "/api/events/mine").hasRole("ORGANIZER")
                         .requestMatchers(HttpMethod.GET, "/api/events/*/registrations/me").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/events/*/stats").hasRole("ORGANIZER")
                         .requestMatchers(HttpMethod.GET, "/api/events", "/api/events/**").permitAll()
                         // Registering is open to every signed-in user, not only organizers.
                         .requestMatchers(HttpMethod.POST, "/api/events/*/registrations").authenticated()

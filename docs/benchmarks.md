@@ -209,3 +209,23 @@ Read controls: redis 1091 ms burst / p95 766 ms; redis-stream 1019 ms / p95 485 
 
 - **Nothing lost, nothing twice.** Every payment taken during the outage reached event-service and notification-service exactly once in effect, and none was refused: the webhook needs only ticket-service's database.
 - **The 47 s is the consumer group, not the outbox.** The relay published the backlog within about a second of Kafka returning. event-service's two consumers had meanwhile lost their group membership; they rejoined with new member ids at 14:48:08, and the coordinator completed the rebalance only at 14:48:53, after the old members' sessions expired (Kafka's default `session.timeout.ms` is 45 s). A shorter session timeout (with a correspondingly shorter heartbeat interval) would cut this, at the cost of more false rebalances during GC pauses or slow polls; that trade-off was left at the default.
+
+## 2026-12-06 — Unique visitors: HyperLogLog vs a set
+
+**Question:** what does counting unique visitors per event cost in Redis memory, and how accurate is the HyperLogLog estimate?
+
+**Setup:** Redis 8.12.0 in Docker (the compose `redis`), database 9, on the machine above. For each N, the same N distinct ids (`u:1` … `u:N`) are added to a HyperLogLog (`PFADD`), a set (`SADD`), and a sorted set with small integer scores (`ZADD`, the shape of one trending bucket), in batches of 1,000 through `redis-cli`. Memory is `MEMORY USAGE <key> SAMPLES 0` (the whole value, not a sample); the estimate is `PFCOUNT`. One run; the ids are sequential, so other id sets give slightly different errors.
+
+| N | HyperLogLog | Set | PFCOUNT | Error | Sorted set |
+|---|---|---|---|---|---|
+| 1,000 | 2,588 B | 31,169 B | 1,002 | +0.20 % | 26,893 B |
+| 10,000 | 14,364 B | 435,586 B | 9,984 | −0.16 % | 186,637 B |
+| 100,000 | 14,364 B | 4,061,843 B | 99,656 | −0.34 % | 1,767,437 B |
+| 1,000,000 | 14,364 B | 34,277,588 B | 994,334 | −0.57 % | 24,650,125 B |
+
+**Reading it:**
+
+- **The HyperLogLog stops growing.** Small counts use the sparse encoding (2.6 KB at 1,000); from there on it is the dense 12 KB of registers plus key overhead, whether 10,000 or a million ids were added. At a million visitors the set is about 2,400 times larger.
+- **The error stays within the documented standard error** (0.81 %): −0.57 % at a million. That is fine for "how many people looked at this event", not for anything that must be exact; and a HyperLogLog cannot say *whether* a given visitor came, or list them.
+- **Per event and day:** the service keeps one HyperLogLog per event per UTC day for 7 days (+1 day of TTL slack). A popular event costs at most about 8 × 14 KB ≈ 115 KB; a set of a million visitors per day would be over 30 MB per day.
+- **The trending buckets are cheap at this project's scale:** one member per *event* viewed in that hour, not per view. Even 100,000 distinct events in an hour would be about 1.8 MB, and 25 hourly buckets are kept.

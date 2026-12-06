@@ -48,6 +48,21 @@ export interface Notification {
 }
 
 /** One page of keyset pagination: pass nextCursor back to get the following page. */
+export interface TrendingEvent {
+  event: EventSummary
+  views: number           // views in the last 24 hours
+}
+
+/** Unique visitors are HyperLogLog estimates. */
+export interface EventStats {
+  eventId: number
+  viewsToday: number
+  uniqueVisitorsToday: number
+  views: number
+  uniqueVisitors: number
+  days: number
+}
+
 export interface EventPage {
   items: EventSummary[]
   nextCursor: string | null
@@ -172,6 +187,10 @@ export const api = {
     authed<EventSummary>('/api/events', { method: 'POST', body: JSON.stringify(event) }),
 
   myEvents: () => authed<EventSummary[]>('/api/events/mine'),
+  // Reading an event page is what the trending ranking and the visitor counts are made of.
+  event: (id: number) => authed<EventSummary>(`/api/events/${id}`),
+  trending: (size = 5) => send(`/api/events/trending?size=${size}`).then((r) => parse<TrendingEvent[]>(r)),
+  eventStats: (id: number) => authed<EventStats>(`/api/events/${id}/stats`),
   publish: (id: number) => authed<EventSummary>(`/api/events/${id}/publish`, { method: 'POST' }),
   cancel: (id: number) => authed<EventSummary>(`/api/events/${id}/cancel`, { method: 'POST' }),
 

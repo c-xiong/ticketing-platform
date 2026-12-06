@@ -107,6 +107,15 @@ Integration tests (`*IT`) start a real PostgreSQL, Redis and Kafka in Docker thr
 - **Search:** `GET /api/events?city=&tag=&from=&to=&size=&cursor=` returns `{ items, nextCursor }`. Keyset pagination on `(starts_at, id)`, backed by partial composite B-tree indexes and a GIN index on tags. On 100,000 rows, first pages take under 0.1 ms, and depth does not affect page time (see [benchmarks](docs/benchmarks.md)).
 - **Concurrent edits:** updates send the `version` they were based on; a stale or concurrent edit gets `409` instead of silently overwriting (optimistic locking with `@Version`).
 
+## Trending events and unique visitors
+
+Every read of a published event's page is counted in Redis, in one pipelined round trip that never fails the read ([ADR 0010](docs/decisions/0010-view-statistics-in-redis.md)):
+
+- **`GET /api/events/trending`**: the most viewed published events of the last 24 hours. Each hour has its own sorted set, and the ranking is their `ZUNIONSTORE`, reused for 30 s. Old views drop out of the window hour by hour, and their buckets expire.
+- **`GET /api/events/{id}/stats`** (the owning organizer): views and unique visitors for today and the last 7 days. There is one HyperLogLog per event and day, and `PFCOUNT` over several days counts a returning visitor once.
+
+Measured on Redis 8: a HyperLogLog stays at 14 KB from about 10,000 visitors on, while a set of a million visitor ids takes 34 MB. The estimate was within 0.6 % of the true count ([benchmarks](docs/benchmarks.md)).
+
 ## Paid events: orders, payments, outbox
 
 An event can have a price (`priceCents`; fixed once published). Buying a seat is a saga across three services, coordinated only by Kafka events ([ADR 0009](docs/decisions/0009-orders-payments-and-the-outbox.md)):

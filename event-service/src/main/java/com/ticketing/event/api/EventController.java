@@ -23,6 +23,8 @@ import com.ticketing.event.api.EventRequests.CreateEventRequest;
 import com.ticketing.event.api.EventRequests.UpdateEventRequest;
 import com.ticketing.event.domain.Event;
 import com.ticketing.event.domain.EventService;
+import com.ticketing.event.domain.EventStatus;
+import com.ticketing.event.stats.EventStats;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -30,6 +32,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -42,9 +45,11 @@ import jakarta.validation.constraints.Min;
 public class EventController {
 
     private final EventService service;
+    private final EventStats stats;
 
-    EventController(EventService service) {
+    EventController(EventService service, EventStats stats) {
         this.service = service;
+        this.stats = stats;
     }
 
     @Operation(summary = "Search published events (keyset pagination)",
@@ -72,9 +77,27 @@ public class EventController {
     @ApiResponse(responseCode = "404", description = "No such event, or someone else's draft",
             content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))
     @GetMapping("/{id}")
-    EventResponse get(@PathVariable long id, @AuthenticationPrincipal Jwt jwt) {
+    EventResponse get(@PathVariable long id, @AuthenticationPrincipal Jwt jwt, HttpServletRequest request) {
         // jwt is null for anonymous callers: this endpoint is public, a token only adds the owner's view.
-        return service.getForReader(id, jwt == null ? null : userId(jwt));
+        EventResponse event = service.getForReader(id, jwt == null ? null : userId(jwt));
+        if (EventStatus.PUBLISHED.name().equals(event.status())) {   // an owner looking at a draft isn't a visit
+            stats.recordView(id, visitor(jwt, request));
+        }
+        return event;
+    }
+
+    /**
+     * Who is looking, for unique-visitor counts: the user id when signed in, otherwise the client
+     * address. Behind the gateway and nginx that is the first X-Forwarded-For entry, which a client
+     * can forge; acceptable for a popularity figure, not for anything that decides access.
+     */
+    static String visitor(Jwt jwt, HttpServletRequest request) {
+        if (jwt != null) {
+            return "u:" + jwt.getSubject();
+        }
+        String forwarded = request.getHeader("X-Forwarded-For");
+        String ip = forwarded == null || forwarded.isBlank() ? request.getRemoteAddr() : forwarded.split(",")[0].strip();
+        return "ip:" + ip;
     }
 
     @Operation(summary = "Create an event as DRAFT (organizers)", security = @SecurityRequirement(name = "bearer"))

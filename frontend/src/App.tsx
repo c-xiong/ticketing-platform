@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { api, ApiError, money, refresh, type CurrentUser, type EventFilters, type EventSummary, type MyRegistration,
-  type Notification, type Order, type Service } from './api'
+  type Notification, type Order, type Service, type TrendingEvent } from './api'
 import AuthPanel from './AuthPanel'
 import CreateEventForm from './CreateEventForm'
 import MyEvents from './MyEvents'
@@ -42,6 +42,8 @@ export default function App() {
   const [registrations, setRegistrations] = useState<MyRegistration[]>([])
   const [registerStatus, setRegisterStatus] = useState<Record<number, string>>({})   // eventId -> message
   const [error, setError] = useState<string | null>(null)
+  const [trending, setTrending] = useState<TrendingEvent[]>([])
+  const [opened, setOpened] = useState<EventSummary | null>(null)
 
   const loadUser = useCallback(() => {
     api.me().then(setUser).catch(() => setUser(null))
@@ -64,11 +66,27 @@ export default function App() {
     api.myEvents().then(setMine).catch(() => setMine([]))
   }, [])
 
+  const loadTrending = useCallback(() => {
+    api.trending().then(setTrending).catch(() => setTrending([]))
+  }, [])
+
+  /** Opening an event reads its page, which is what counts as a view. */
+  async function openEvent(id: number) {
+    try {
+      const e = await api.event(id)
+      setOpened(e)
+      loadTrending()   // the server reuses a ranking for 30 s, so a new view may not show at once
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
   // On page load the in-memory access token is gone; the refresh cookie restores the session.
   useEffect(() => {
     refresh().then((ok) => { if (ok) loadUser() })
     loadEvents({})
-  }, [loadUser, loadEvents])
+    loadTrending()
+  }, [loadUser, loadEvents, loadTrending])
 
   /** Registrations (event-service), orders (ticket-service) and notifications: each is eventually
    *  consistent with the others, so they are simply reloaded together. */
@@ -164,6 +182,30 @@ export default function App() {
         </section>
       )}
 
+      {trending.length > 0 && (
+        <section>
+          <h2>Trending (last 24 h)</h2>
+          <ol className="events">
+            {trending.map((t) => (
+              <li key={t.event.id}>
+                <strong>{t.event.title}</strong>
+                <span>{t.event.city} · {t.views} views</span>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+
+      {opened && (
+        <section>
+          <h2>{opened.title}</h2>
+          <p>{opened.description || 'No description.'}</p>
+          <p>{opened.city} · {new Date(opened.startsAt).toLocaleString()} · capacity {opened.capacity}
+            {' · '}{opened.priceCents > 0 ? money(opened.priceCents) : 'free'}</p>
+          <button onClick={() => setOpened(null)}>Close</button>
+        </section>
+      )}
+
       <section>
         <h2>Upcoming events</h2>
         <form className="filters" onSubmit={applyFilters}>
@@ -180,6 +222,7 @@ export default function App() {
               <span>{e.city} · {new Date(e.startsAt).toLocaleString()} · capacity {e.capacity}
                 {' · '}{e.priceCents > 0 ? money(e.priceCents) : 'free'}</span>
               {e.tags.length > 0 && <span className="tags">{e.tags.map((t) => `#${t}`).join(' ')}</span>}
+              <span><button onClick={() => openEvent(e.id)}>Details</button></span>
               {user && (
                 <span>
                   <button onClick={() => registerFor(e.id)}>Register</button>

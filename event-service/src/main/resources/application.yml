@@ -41,6 +41,11 @@ spring:
         allow.auto.create.topics: false   # topics are declared with their partition count, never auto-created
 
 app:
+  stats:                      # view statistics in Redis (see EventStats)
+    enabled: true             # count views; reads work the same when off or when Redis is down
+    trending-window: 24h      # ranking = sum of the hourly buckets in this window
+    trending-ttl: 30s         # reuse a merged ranking this long before merging the buckets again
+    visitor-days: 7           # daily unique-visitor HyperLogLogs kept per event
   outbox:
     enabled: true             # common's Outbox + OutboxRelay; table created by V7
   ticket-events:

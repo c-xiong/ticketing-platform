@@ -1,0 +1,67 @@
+### Trending events (sorted sets) and unique visitors (HyperLogLog). Run top to bottom, "local" environment.
+### Watch Redis while you run it:   docker compose exec redis redis-cli MONITOR
+### The keys:                       docker compose exec redis redis-cli --scan --pattern 'event*:*'
+
+### Organizer logs in
+POST {{user}}/api/auth/login
+Content-Type: application/json
+
+{ "email": "olivia@example.com", "password": "password123" }
+
+> {% client.global.set("organizerToken", response.body.accessToken); %}
+
+### A published event to look at
+POST {{event}}/api/events
+Authorization: Bearer {{organizerToken}}
+Content-Type: application/json
+
+{ "title": "Stats demo", "city": "Lausanne", "startsAt": "2027-05-01T18:00:00Z", "capacity": 50, "tags": ["demo"] }
+
+> {% client.global.set("statsEventId", response.body.id); %}
+
+###
+POST {{event}}/api/events/{{statsEventId}}/publish
+Authorization: Bearer {{organizerToken}}
+
+### Anonymous view from one address: ZINCRBY events:hot:<hour>, PFADD event:<id>:uv:<day> ip:198.51.100.1, INCR …:pv:<day>
+GET {{event}}/api/events/{{statsEventId}}
+X-Forwarded-For: 198.51.100.1
+
+### The same address again: one more view, still one visitor
+GET {{event}}/api/events/{{statsEventId}}
+X-Forwarded-For: 198.51.100.1
+
+### A second address
+GET {{event}}/api/events/{{statsEventId}}
+X-Forwarded-For: 198.51.100.2
+
+### The organizer reading it counts too (signed in: visitor = u:<user id>)
+GET {{event}}/api/events/{{statsEventId}}
+Authorization: Bearer {{organizerToken}}
+
+### Statistics for the owner: 4 views, 3 unique visitors today
+GET {{event}}/api/events/{{statsEventId}}/stats
+Authorization: Bearer {{organizerToken}}
+
+> {%
+    client.test("4 views, 3 visitors", () => {
+        client.assert(response.status === 200);
+        client.assert(response.body.viewsToday >= 4);
+        client.assert(response.body.uniqueVisitorsToday >= 3);
+    });
+%}
+
+### Without a token: 401 (and another organizer would get 403)
+GET {{event}}/api/events/{{statsEventId}}/stats
+
+> {% client.test("401", () => client.assert(response.status === 401)); %}
+
+### Trending: most viewed published events of the last 24 h, recomputed at most every 30 s
+GET {{event}}/api/events/trending?size=5
+
+> {%
+    client.test("a ranked list", () => {
+        client.assert(response.status === 200);
+        client.assert(Array.isArray(response.body));
+    });
+%}
