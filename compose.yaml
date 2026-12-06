@@ -56,6 +56,30 @@ services:
 
   # Two instances of event-service behind the gateway. Same image and settings (the YAML anchor
   # below), different INSTANCE_ID; each answers with an X-Served-By header naming itself.
+  kafka:
+    image: apache/kafka:4.1.0          # same tag as the Testcontainers image; KRaft mode, no ZooKeeper
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller             # one node is both
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # Two client listeners: containers use kafka:9092, the host (IDE) uses localhost:9092.
+      KAFKA_LISTENERS: INTERNAL://:9092,HOST://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1          # single broker: no replicas possible
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    ports:
+      - "9092:29092"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:9092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
   event-service-1: &event-service
     build:
       context: .
@@ -68,6 +92,9 @@ services:
       SPRING_PROFILES_ACTIVE: dev                        # loads demo events
       JWK_SET_URI: http://user-service:8081/.well-known/jwks.json
       REDIS_HOST: redis
+      KAFKA_BOOTSTRAP: kafka:9092
+      # conditional | pessimistic | optimistic | redis | redis-stream | kafka
+      REGISTRATION_STRATEGY: ${REGISTRATION_STRATEGY:-conditional}
       INSTANCE_ID: event-service-1
     ports:
       - "8082:8082"                                      # direct access, bypassing the gateway (debugging)
@@ -75,6 +102,8 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      kafka:
         condition: service_healthy
       user-service:
         condition: service_healthy

@@ -84,9 +84,15 @@ export default function App() {
 
   async function registerFor(eventId: number) {
     try {
-      await api.registerFor(eventId)
-      setRegisterStatus((s) => ({ ...s, [eventId]: 'Registered ✓' }))
-      loadRegistrations()
+      const result = await api.registerFor(eventId)
+      if (result?.status === 'PENDING') {
+        // Seat held in Redis; a consumer writes the registration in the background.
+        setRegisterStatus((s) => ({ ...s, [eventId]: 'Seat reserved ✓ (confirming…)' }))
+        setTimeout(loadRegistrations, 1500)
+      } else {
+        setRegisterStatus((s) => ({ ...s, [eventId]: 'Registered ✓' }))
+        loadRegistrations()
+      }
     } catch (err) {
       const code = err instanceof ApiError ? err.problem?.code : undefined
       const message = (code && registerMessages[code]) ?? (err instanceof Error ? err.message : String(err))

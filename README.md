@@ -2,7 +2,7 @@
 
 An event registration and ticketing backend built for high-contention workloads: many users competing for a limited number of seats.
 
-**Stack:** Java 21 · Spring Boot 4.2 · Spring Security (JWT) · PostgreSQL 18 · Redis 8 · Flyway · Testcontainers · GitHub Actions · React + Vite (TypeScript)
+**Stack:** Java 21 · Spring Boot 4.2 · Spring Cloud Gateway · Spring Security (JWT) · PostgreSQL 18 · Redis 8 (Lua, Streams, Redisson) · Kafka 4 (KRaft) · Flyway · Testcontainers · GitHub Actions · React + Vite (TypeScript)
 
 ## Architecture (current)
 
@@ -15,7 +15,8 @@ Browser ──▶ nginx (:3000, Docker) or Vite (:5173, dev)
               │                                            signs access tokens (RS256), publishes JWKS
               └── /api/events, /api/registrations   ──▶ event-service ×2 (:8082, :8083)
                                                          ├─▶ events_db (source of truth)
-                                                         └─▶ Redis: read cache, job locks
+                                                         ├─▶ Redis: read cache, seat gate, registration stream, job locks
+                                                         └─▶ Kafka: registration-requests (kafka strategy)
 ```
 
 event-service verifies tokens locally with user-service's cached public key. Every response carries `X-Served-By` with the instance that handled it.
@@ -94,6 +95,16 @@ Integration tests (`*IT`) start a real PostgreSQL and Redis in Docker through Te
 - **Search:** `GET /api/events?city=&tag=&from=&to=&size=&cursor=` returns `{ items, nextCursor }`. Keyset pagination on `(starts_at, id)`, backed by partial composite B-tree indexes and a GIN index on tags. On 100,000 rows, first pages take under 0.1 ms, and depth does not affect page time (see [benchmarks](docs/benchmarks.md)).
 - **Concurrent edits:** updates send the `version` they were based on; a stale or concurrent edit gets `409` instead of silently overwriting (optimistic locking with `@Version`).
 
+## Asynchronous registration (Redis Stream, Kafka)
+
+With `REGISTRATION_STRATEGY=redis-stream` or `kafka` ([ADR 0008](docs/decisions/0008-asynchronous-registration-stream-and-kafka.md)), the database write leaves the request path:
+
+- **One Lua script takes the seat and appends a message to a Redis stream**, so a seat never exists without its message or the other way round. The request gets `202 Accepted` with `Location: /api/events/{id}/registrations/me`, which reports `PENDING`, `REGISTERED`, `REJECTED` (with a reason) or `NONE`.
+- **redis-stream:** a consumer group (one consumer per instance) writes the rows. Unacknowledged messages stay in the pending list and are claimed by another consumer after 30 s idle (`XPENDING` + `XCLAIM`). After 3 deliveries, or at once if invalid, a message goes to a dead-letter stream and its seat is returned.
+- **kafka:** the stream is a transactional outbox. A relay publishes each entry to `registration-requests` (key = event id, `acks=all`) and acknowledges the entry only after the broker confirms, so there is no dual write and a Kafka outage only delays rows. A `@KafkaListener` writes them; failing records are retried twice, then go to `registration-requests.DLT`.
+- **Idempotent consumers:** delivery is at-least-once; a redelivered message hits the `(event_id, user_id)` unique constraint and counts as done.
+- Tests cover a crashed consumer's message being taken over, redelivery written once, poison messages dead-lettered without blocking others, and the full path through a real Kafka (Testcontainers).
+
 ## Caching
 
 Event reads go through Redis ([ADR 0005](docs/decisions/0005-caching-event-reads.md)):
@@ -115,7 +126,7 @@ Event reads go through Redis ([ADR 0005](docs/decisions/0005-caching-event-reads
 - **No overselling, one registration per user**, under any concurrency: seats are taken with a single conditional `UPDATE … WHERE remaining > 0`, and a unique constraint on `(event_id, user_id)` rejects duplicates. Conflicts return `409` with a `code`: `SOLD_OUT`, `ALREADY_REGISTERED`, `REGISTRATION_NOT_OPEN`.
 - Pessimistic (`SELECT … FOR UPDATE`) and optimistic (version + retry) allocation are implemented for comparison, selectable with `REGISTRATION_STRATEGY`. Contention tests race 100 users for 20 seats with each one.
 - **Redis seat gate** (`REGISTRATION_STRATEGY=redis`, [ADR 0007](docs/decisions/0007-redis-seat-gate.md)): one Lua script checks stock and the user and takes the seat atomically, so only as many requests as there are seats reach PostgreSQL, which still enforces the conditional update and the unique constraint. A database refusal is compensated in Redis right away; a reconciliation job (every 30 s, under the job lock) reloads any event whose Redis state disagrees with the database twice in a row. Registration ids come from a Redis counter (`seconds << 32 | daily sequence`).
-- **Load test:** 1000 users registering for 100 seats at once: exactly 100 registrations every run with every strategy. The Redis gate cuts the median response from 591 ms to 28 ms; the p95 (≈ 1 s) stays bound by accepting 1000 connections at once on a laptop ([benchmarks](docs/benchmarks.md), [`scripts/bench/registration.sh`](scripts/bench/registration.sh), [ADR 0004](docs/decisions/0004-registration-and-seat-allocation.md)).
+- **Load test:** 1000 users registering for 100 seats at once: exactly 100 registrations every run with every strategy. The Redis gate cuts the median response from 591 ms to 28 ms; taking the database write off the request (asynchronous strategy) also cuts the p95 from 823 ms to 63 ms ([benchmarks](docs/benchmarks.md), [`scripts/bench/registration.sh`](scripts/bench/registration.sh), [ADR 0004](docs/decisions/0004-registration-and-seat-allocation.md)).
 
 ## API errors
 

@@ -1,0 +1,103 @@
+### Asynchronous registration. Start event-service with REGISTRATION_STRATEGY=redis-stream (or kafka,
+### which also needs Kafka: docker compose up -d kafka). Docker: REGISTRATION_STRATEGY=kafka docker compose up -d
+### Watch the stream:  docker compose exec redis redis-cli XLEN stream:registrations
+###                    docker compose exec redis redis-cli XINFO GROUPS stream:registrations
+### Kafka (kafka strategy): docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
+###   --bootstrap-server kafka:9092 --topic registration-requests --from-beginning --property print.key=true
+
+### ---------- Setup ----------
+
+### Log in as the demo ORGANIZER
+POST {{gateway}}/api/auth/login
+Content-Type: application/json
+
+{ "email": "olivia@example.com", "password": "password123" }
+
+> {% client.global.set("organizerToken", response.body.accessToken); %}
+
+### Create an event with 3 seats
+POST {{gateway}}/api/events
+Authorization: Bearer {{organizerToken}}
+Content-Type: application/json
+
+{ "title": "Queue Demo", "description": "Created from registration-queue.http", "city": "Lugano",
+  "startsAt": "2027-06-01T19:00:00Z", "capacity": 3, "tags": ["demo"] }
+
+> {%
+    client.test("201", () => client.assert(response.status === 201));
+    client.global.set("queueEventId", response.body.id);
+%}
+
+### Publish: seats loaded into Redis
+POST {{gateway}}/api/events/{{queueEventId}}/publish
+Authorization: Bearer {{organizerToken}}
+
+> {% client.test("PUBLISHED", () => client.assert(response.body.status === "PUBLISHED")); %}
+
+### Log in as alice
+POST {{gateway}}/api/auth/login
+Content-Type: application/json
+
+{ "email": "alice@example.com", "password": "password123" }
+
+> {% client.global.set("userToken", response.body.accessToken); %}
+
+### ---------- Register: 202, not 201 ----------
+
+### The Lua script took the seat and appended a message to stream:registrations in one step.
+### The answer comes before the database row exists.
+POST {{gateway}}/api/events/{{queueEventId}}/registrations
+Authorization: Bearer {{userToken}}
+
+> {%
+    client.test("202 PENDING with a Location to poll", () => {
+        client.assert(response.status === 202, "status " + response.status + " (is the strategy redis-stream or kafka?)");
+        client.assert(response.body.status === "PENDING");
+        client.assert(response.headers.valueOf("Location").endsWith("/registrations/me"));
+    });
+%}
+
+### Poll the status: PENDING for a moment, then REGISTERED once the consumer has written the row
+### (run this request again if you are fast enough to see PENDING)
+GET {{gateway}}/api/events/{{queueEventId}}/registrations/me
+Authorization: Bearer {{userToken}}
+
+> {%
+    client.test("PENDING or REGISTERED", () => {
+        client.assert(response.status === 200);
+        client.assert(["PENDING", "REGISTERED"].includes(response.body.status), response.body.status);
+    });
+%}
+
+### Again: the Lua script rejects it (SISMEMBER), nothing is queued
+POST {{gateway}}/api/events/{{queueEventId}}/registrations
+Authorization: Bearer {{userToken}}
+
+> {%
+    client.test("409 ALREADY_REGISTERED", () => {
+        client.assert(response.status === 409);
+        client.assert(response.body.code === "ALREADY_REGISTERED");
+    });
+%}
+
+### Not signed in: 401
+GET {{gateway}}/api/events/{{queueEventId}}/registrations/me
+
+> {% client.test("401", () => client.assert(response.status === 401)); %}
+
+### The organizer has no registration: NONE
+GET {{gateway}}/api/events/{{queueEventId}}/registrations/me
+Authorization: Bearer {{organizerToken}}
+
+> {% client.test("NONE", () => client.assert(response.body.status === "NONE")); %}
+
+### ---------- Metrics (ask the instance; actuator isn't routed by the gateway) ----------
+
+### Messages written by the consumer, by outcome: written / already_written (redelivery) / rejected
+GET {{event}}/actuator/metrics/registrations.queue.processed
+
+> {% client.test("200", () => client.assert(response.status === 200)); %}
+
+### Dead letters of the stream consumer (poison or exhausted messages); 0 normally.
+### Make one by hand:  docker compose exec redis redis-cli XADD stream:registrations '*' eventId oops userId 1
+GET {{event}}/actuator/metrics/registrations.queue.dead

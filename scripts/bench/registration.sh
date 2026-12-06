@@ -108,6 +108,12 @@ for strategy in $STRATEGIES; do
   for run in $(seq 1 "$RUNS"); do
     event_id=$(new_event)
     run_k6 "$event_id" "$strategy-$run.json"
+    # Asynchronous strategies answer before the row is written: give the consumer up to 30 s.
+    for _ in $(seq 1 30); do
+      taken=$(psql_q -d events_k6 -c "SELECT count(*) FROM registrations WHERE event_id = $event_id")
+      [ "$taken" -ge "$CAPACITY" ] && break
+      sleep 1
+    done
     taken=$(psql_q -d events_k6 -c "SELECT count(*) FROM registrations WHERE event_id = $event_id")
     left=$(psql_q -d events_k6 -c "SELECT remaining FROM event_seats WHERE event_id = $event_id")
     row "$strategy" "$run" "$WORK/$strategy-$run.json" "$taken + $left = $((taken + left)) $(

@@ -19,6 +19,8 @@ import com.ticketing.event.registration.RegistrationResult.Pending;
 import com.ticketing.event.registration.RegistrationResult.Registered;
 import com.ticketing.event.registration.RegistrationService;
 import com.ticketing.event.registration.RegistrationService.Availability;
+import com.ticketing.event.registration.queue.RegistrationStatus;
+import com.ticketing.event.registration.queue.RegistrationStatusQuery;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -34,10 +36,12 @@ public class RegistrationController {
 
     private final RegistrationService service;
     private final Registrar registrar;
+    private final RegistrationStatusQuery statuses;
 
-    RegistrationController(RegistrationService service, Registrar registrar) {
+    RegistrationController(RegistrationService service, Registrar registrar, RegistrationStatusQuery statuses) {
         this.registrar = registrar;
         this.service = service;
+        this.statuses = statuses;
     }
 
     @Operation(summary = "Register for a published event", security = @SecurityRequirement(name = "bearer"),
@@ -57,13 +61,15 @@ public class RegistrationController {
                     ResponseEntity.created(URI.create("/api/registrations/" + saved.id())).body(saved);
             case Pending pending -> ResponseEntity.accepted()
                     .location(URI.create("/api/events/" + eventId + "/registrations/me"))
-                    .body(new RegistrationStatus(RegistrationStatus.PENDING, null, null));
+                    .body(RegistrationStatus.pending());
         };
     }
 
-    /** Where my registration for this event stands: REGISTERED, PENDING (queued), REJECTED or NONE. */
-    public record RegistrationStatus(String status, Registration registration, String reason) {
-        static final String PENDING = "PENDING";
+    @Operation(summary = "My registration for this event: REGISTERED, PENDING (queued), REJECTED or NONE",
+            security = @SecurityRequirement(name = "bearer"))
+    @GetMapping("/api/events/{eventId}/registrations/me")
+    RegistrationStatus myStatus(@PathVariable long eventId, @AuthenticationPrincipal Jwt jwt) {
+        return statuses.of(eventId, userId(jwt));
     }
 
     @Operation(summary = "Free seats of an event", description = "Public for published events.")

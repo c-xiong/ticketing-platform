@@ -23,6 +23,13 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
       timeout: 500ms          # fail fast: if Redis is slow, reads fall back to the database
+  kafka:
+    # Used only by the kafka registration strategy (and nothing connects otherwise).
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
+    producer:
+      acks: all               # the relay acknowledges a stream entry only after all in-sync replicas have it
+    consumer:
+      auto-offset-reset: earliest
 
 app:
   security:
@@ -37,8 +44,22 @@ app:
     # script in Redis admits at most as many requests as there are seats; only those reach the
     # database, which then takes the seat with the conditional update).
     # All are correct; they differ in throughput and failure modes. See docs/benchmarks.md.
+    # Asynchronous: redis-stream (Lua takes the seat and appends to a Redis stream; a consumer
+    # group writes the database) or kafka (same stream, relayed to Kafka; a Kafka listener writes
+    # the database). The caller gets 202 and polls GET /api/events/{id}/registrations/me.
     strategy: ${REGISTRATION_STRATEGY:conditional}
     optimistic-max-attempts: 3
+    queue:
+      stream: stream:registrations
+      dead-stream: stream:registrations:dead
+      group: registration-writers
+      consumer-enabled: true
+      block: 1s                # one read waits at most this long for new messages
+      claim-idle: 30s          # unacknowledged this long: its consumer is presumed dead, take it over
+      claim-interval: 10s
+      max-deliveries: 3        # then the message is dead-lettered and its seat given back
+      topic: registration-requests
+      kafka-concurrency: 3     # listener threads; one per partition
   cache:
     enabled: ${CACHE_ENABLED:true}
     detail-ttl: 30m           # event detail, plus up to ttl-jitter (20%) so keys written together don't expire together

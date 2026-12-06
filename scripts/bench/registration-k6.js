@@ -61,12 +61,12 @@ export default function (data) {
   }
   const res = http.post(`${eventUrl}/registrations`, null, params)
   const code = res.status === 409 ? res.json('code') : null
-  if (res.status === 201) registered.add(1)
+  if (res.status === 201 || res.status === 202) registered.add(1)   // 202 = seat held, row written by a consumer
   else if (code === 'SOLD_OUT') soldOut.add(1)
   else if (code === 'BUSY') busy.add(1)
   else if (code === 'ALREADY_REGISTERED') already.add(1)
   else other.add(1)
-  check(res, { 'answered 201 or 409': (r) => r.status === 201 || r.status === 409 })
+  check(res, { 'answered 201, 202 or 409': (r) => [201, 202, 409].includes(r.status) })
 }
 
 export function handleSummary(data) {

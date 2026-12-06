@@ -153,6 +153,36 @@ For each setting (`CACHE_ENABLED=false`, then `true`) and read type: a 10 s warm
 
 - **Correct in every measured run:** exactly 100 registrations and 0 seats left for all four strategies; no 5xx. The Redis gate turned 900 requests away per burst without a database call.
 - **The median request got much faster with the gate:** p50 591 ms (conditional) → 28 ms (runs: 311, 28, 8 ms; it fell as the JVM warmed up). A request rejected by the Lua script costs one Redis round trip instead of a transaction waiting on the seat row.
-- **The burst and the tail did not improve:** burst ≈ 1.1–1.4 s, p95 ≈ 1.0–1.1 s for all strategies, the same as the read-only control. As in the baseline, the tail is set by accepting 1000 TCP connections at once (listen backlog, SYN retransmission), not by seat allocation. A burst test of this shape can't show more than that; the next step is a sustained-rate test or more client hosts.
+- **The burst and the tail did not improve:** burst ≈ 1.1–1.4 s, p95 ≈ 1.0–1.1 s for all strategies. With 100 winners among 1000 requests, p95 and p99 fall among the winners, and the winners still take the seat in PostgreSQL one after another on the same row. *Corrected after the asynchronous run below:* the slow connection setups (SYN retransmissions, `http_req_connecting` max ≈ 1 s or 3 s) are a consequence of request threads being held by that database path, not a separate limit: they almost disappear when the database write leaves the request.
 - **Warm-up burst of the redis strategy (not counted):** 6 of 1000 requests failed with "connection refused"/"connection reset" right after the service started; the measured runs had none.
 - Run-to-run spread is large (optimistic run 1 vs 3: 481 vs 731 req/s); compare medians, and read differences below ~20 % as noise.
+
+## 2026-12-06 — Registration under contention: asynchronous (Redis Stream)
+
+**Same script and parameters** as above (1000 users, 100 seats, warm-up + 3 bursts), `STRATEGIES="redis redis-stream"`, run back to back in one session after the previous section. `redis-stream` ([ADR 0008](decisions/0008-asynchronous-registration-stream-and-kafka.md)) answers 202 once the Lua script has taken the seat and queued the message; the consumer in the same event-service process writes the rows. k6 counts 202 as registered. After each burst the script waits for the rows (polling every second, up to 30 s) before checking the database; how long the consumer took was not measured separately.
+
+| Strategy | Run | 201/202 | SOLD_OUT | BUSY | other | Burst (ms) | Req/s | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | connecting max (ms) | DB: registered + remaining |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| redis | 1 | 100 | 900 | 0 | 0 | 1197 | 835 | 36 | 1019 | 1095 | 1114 | 1018 | 100 + 0 = 100 ✓ |
+| redis | 2 | 100 | 900 | 0 | 0 | 3010 | 332 | 56 | 1155 | 1197 | 1213 | 3004 | 100 + 0 = 100 ✓ |
+| redis | 3 | 100 | 900 | 0 | 0 | 1142 | 875 | 24 | 978 | 1038 | 1077 | 1013 | 100 + 0 = 100 ✓ |
+| redis-stream | 1 | 100 | 900 | 0 | 0 | 290 | 3439 | 20 | 75 | 100 | 177 | 62 | 100 + 0 = 100 ✓ |
+| redis-stream | 2 | 100 | 900 | 0 | 0 | 470 | 2124 | 6 | 35 | 108 | 466 | 235 | 100 + 0 = 100 ✓ |
+| redis-stream | 3 | 100 | 900 | 0 | 0 | 1078 | 927 | 8 | 63 | 178 | 485 | 1001 | 100 + 0 = 100 ✓ |
+
+Read controls: redis 1091 ms burst / p95 766 ms; redis-stream 1019 ms / p95 485 ms.
+
+**Median of the 3 runs:**
+
+| Strategy | Burst (ms) | Req/s | p50 (ms) | p95 (ms) | p99 (ms) | Errors |
+|---|---:|---:|---:|---:|---:|---:|
+| conditional (previous section) | 1193 | 837 | 591 | 823 | 966 | 0 |
+| redis, synchronous | 1197 | 835 | 36 | 1019 | 1095 | 0 |
+| **redis-stream, asynchronous** | **470** | **2124** | **8** | **63** | **108** | 0 |
+
+**Observations:**
+
+- **Correct in every run:** exactly 100 rows and 0 seats left once the consumer had drained the queue; no errors, no 5xx.
+- **Taking the database write off the request removes the tail:** p95 1019 → 63 ms and p99 1095 → 108 ms against synchronous redis; the whole burst finished in 290–470 ms in two of three runs. Compared with the database-only baseline (conditional): p95 823 → 63 ms, burst 1193 → 470 ms.
+- **Connection setup follows the server, not the other way round:** `http_req_connecting` max was 1–3 s in every synchronous run (SYN retransmissions) but 62 and 235 ms in two of the asynchronous runs. When request threads are freed quickly, the listen backlog doesn't overflow. Run 3 still had one 1 s retransmission (burst 1078 ms while its slowest request took 485 ms), so the effect is strong but not absolute on this machine.
+- **What the numbers don't show:** the user gets "seat held" at once, but the row and the `REGISTERED` status come later; that delay wasn't measured here. Under sustained load the queue could grow; consumer lag is the metric to watch, not yet exported.

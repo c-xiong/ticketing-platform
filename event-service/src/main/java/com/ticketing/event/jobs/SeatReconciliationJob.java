@@ -15,6 +15,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import com.ticketing.event.lock.JobLock;
+import com.ticketing.event.registration.queue.QueueProperties;
 import com.ticketing.event.registration.redis.SeatInventory;
 import com.ticketing.event.registration.redis.SeatInventory.Snapshot;
 import com.ticketing.event.registration.redis.SeatInventoryLoader;
@@ -50,10 +51,12 @@ public class SeatReconciliationJob {
     private final Map<String, JobLock> locks;
     private final String lockName;
     private final Counter repairs;
+    private final QueueProperties queue;
 
     SeatReconciliationJob(SeatInventory inventory, SeatInventoryLoader loader, StringRedisTemplate redis,
                           List<JobLock> locks, @Value("${app.jobs.lock:redisson}") String lockName,
-                          MeterRegistry meters) {
+                          MeterRegistry meters, QueueProperties queue) {
+        this.queue = queue;
         this.inventory = inventory;
         this.loader = loader;
         this.redis = redis;
@@ -69,12 +72,18 @@ public class SeatReconciliationJob {
     }
 
     public Report reconcileAll() {
+        // Asynchronous strategies: while messages wait in the stream, Redis is legitimately ahead
+        // of the database. Repairing then would undo seats that are about to be written, so only
+        // look, don't repair. (With Kafka, messages already relayed but not yet consumed are not
+        // visible here; a repair in that window is still safe, because the database decides.)
+        Long queued = redis.opsForStream().size(queue.stream());
+        boolean queueBusy = queued != null && queued > 0;
         int checked = 0;
         int suspected = 0;
         int repaired = 0;
         for (long eventId : inventory.loadedEvents()) {
             checked++;
-            switch (reconcile(eventId)) {
+            switch (reconcile(eventId, queueBusy)) {
                 case CONSISTENT -> { }
                 case SUSPECT -> suspected++;
                 case REPAIRED -> repaired++;
@@ -88,7 +97,7 @@ public class SeatReconciliationJob {
 
     enum Outcome { CONSISTENT, SUSPECT, REPAIRED }
 
-    Outcome reconcile(long eventId) {
+    Outcome reconcile(long eventId, boolean queueBusy) {
         String suspectKey = "reconcile:suspect:" + eventId;
         Snapshot inRedis = inventory.snapshot(eventId);
         Truth inDatabase = loader.truth(eventId);
@@ -100,7 +109,7 @@ public class SeatReconciliationJob {
             return Outcome.CONSISTENT;
         }
         // First sighting: maybe a registration in flight. Remember it and look again next run.
-        if (Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(suspectKey, "1", SUSPECT_TTL))) {
+        if (Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(suspectKey, "1", SUSPECT_TTL)) || queueBusy) {
             return Outcome.SUSPECT;
         }
         log.warn("Seat gate of event {} disagrees with the database twice in a row (redis: stock {} users {}; "

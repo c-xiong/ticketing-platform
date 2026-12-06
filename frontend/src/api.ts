@@ -143,6 +143,8 @@ export const api = {
   publish: (id: number) => authed<EventSummary>(`/api/events/${id}/publish`, { method: 'POST' }),
   cancel: (id: number) => authed<EventSummary>(`/api/events/${id}/cancel`, { method: 'POST' }),
 
-  registerFor: (eventId: number) => authed<unknown>(`/api/events/${eventId}/registrations`, { method: 'POST' }),
+  // 201: a Registration. 202 (asynchronous strategies): { status: 'PENDING' }, the row follows shortly.
+  registerFor: (eventId: number) =>
+    authed<{ status?: string }>(`/api/events/${eventId}/registrations`, { method: 'POST' }),
   myRegistrations: () => authed<MyRegistration[]>('/api/registrations/mine'),
 }
