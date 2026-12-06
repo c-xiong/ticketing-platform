@@ -32,6 +32,11 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
+        <!-- Traces (Micrometer Observation -> OpenTelemetry -> OTLP), and traceId/spanId in every log line. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-opentelemetry</artifactId>
+        </dependency>
         <!-- RequestRateLimiter: the token bucket lives in Redis (one Lua script per request), shared by every gateway instance. -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

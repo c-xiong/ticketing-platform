@@ -105,6 +105,26 @@ class OrderPaymentIT {
     }
 
     @Test
+    void theTraceOfThePaymentContinuesThroughTheOutboxIntoKafka() {
+        Order order = openOrder(Instant.now());
+        String traceId = UUID.randomUUID().toString().replace("-", "");          // 32 hex digits
+        String callerSpan = "00f067aa0ba902b7";
+
+        api.tracedWebhook(paid(order), UUID.randomUUID().toString(), "00-" + traceId + "-" + callerSpan + "-01");
+
+        // The row remembers the request's trace...
+        String stored = jdbc.sql("SELECT trace_parent FROM outbox WHERE message_key = :key")
+                .param("key", Long.toString(order.registrationId())).query(String.class).single();
+        assertThat(stored).startsWith("00-" + traceId + "-").doesNotContain(callerSpan);   // a span of ours
+        // ...and the record the relay published later, from another thread, is still in that trace,
+        // so consumers continue it.
+        ConsumerRecord<String, String> record = api.records(TicketingEvents.TICKET_EVENTS,
+                Long.toString(order.registrationId()), 1, Duration.ofSeconds(20)).getFirst();
+        String header = new String(record.headers().lastHeader("traceparent").value(), StandardCharsets.UTF_8);
+        assertThat(header).startsWith("00-" + traceId + "-");
+    }
+
+    @Test
     void aRetriedWebhookHasNoSecondEffectEvenWhenTheRetriesRace() throws Exception {
         Order order = openOrder(Instant.now());
         String key = UUID.randomUUID().toString();

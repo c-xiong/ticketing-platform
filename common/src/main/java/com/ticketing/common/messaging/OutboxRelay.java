@@ -41,25 +41,27 @@ public class OutboxRelay implements SmartLifecycle {
     private final TransactionTemplate tx;
     private final KafkaTemplate<String, String> kafka;
     private final OutboxProperties props;
+    private final OutboxTracing tracing;
     private ScheduledExecutorService executor;
     private volatile boolean running;
     private Instant lastCleanup = Instant.EPOCH;
 
     public OutboxRelay(JdbcClient jdbc, TransactionTemplate tx, KafkaTemplate<String, String> kafka,
-                       OutboxProperties props) {
+                       OutboxProperties props, OutboxTracing tracing) {
         this.jdbc = jdbc;
         this.tx = tx;
         this.kafka = kafka;
         this.props = props;
+        this.tracing = tracing;
     }
 
-    private record Row(UUID id, String topic, String key, String type, String payload) { }
+    private record Row(UUID id, String topic, String key, String type, String payload, String traceParent) { }
 
     /** One round. @return how many rows were published */
     public int relayOnce() {
         Integer published = tx.execute(status -> {
             List<Row> rows = jdbc.sql("""
-                            SELECT id, topic, message_key, type, payload::text AS payload
+                            SELECT id, topic, message_key, type, payload::text AS payload, trace_parent
                               FROM outbox
                              WHERE published_at IS NULL
                              ORDER BY seq
@@ -68,7 +70,8 @@ public class OutboxRelay implements SmartLifecycle {
                             """)
                     .param("limit", props.batchSize())
                     .query((rs, n) -> new Row(rs.getObject("id", UUID.class), rs.getString("topic"),
-                            rs.getString("message_key"), rs.getString("type"), rs.getString("payload")))
+                            rs.getString("message_key"), rs.getString("type"), rs.getString("payload"),
+                            rs.getString("trace_parent")))
                     .list();
             if (rows.isEmpty()) {
                 return 0;
@@ -76,7 +79,9 @@ public class OutboxRelay implements SmartLifecycle {
             // Send the whole batch first (the producer pipelines it), then collect the acknowledgements in order.
             List<CompletableFuture<?>> sends = new ArrayList<>();
             for (Row row : rows) {
-                sends.add(send(row));
+                // Within the trace of the request that wrote the row; Kafka's instrumentation then
+                // puts that context into the record's headers for the consumers.
+                sends.add(tracing.inTrace(row.traceParent(), "outbox publish " + row.type(), () -> send(row)));
             }
             List<UUID> confirmed = new ArrayList<>();
             long deadline = System.nanoTime() + props.sendTimeout().toNanos();

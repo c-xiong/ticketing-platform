@@ -1,5 +1,12 @@
 package com.ticketing.common.messaging;
 
+import org.springframework.beans.factory.ObjectProvider;
+
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.binder.MeterBinder;
+import io.micrometer.tracing.Tracer;
+import io.micrometer.tracing.propagation.Propagator;
+
 import org.apache.kafka.common.TopicPartition;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -46,14 +53,41 @@ public class MessagingAutoConfiguration {
 
     @Bean
     @ConditionalOnExpression("${app.outbox.enabled:false}")
-    Outbox outbox(JdbcClient jdbc, JsonMapper json) {
-        return new Outbox(jdbc, json);
+    OutboxTracing outboxTracing(ObjectProvider<Tracer> tracer, ObjectProvider<Propagator> propagator) {
+        Tracer t = tracer.getIfAvailable();
+        Propagator p = propagator.getIfAvailable();
+        return t == null || p == null ? OutboxTracing.none() : new OutboxTracing(t, p);
+    }
+
+    @Bean
+    @ConditionalOnExpression("${app.outbox.enabled:false}")
+    Outbox outbox(JdbcClient jdbc, JsonMapper json, OutboxTracing tracing) {
+        return new Outbox(jdbc, json, tracing);
     }
 
     @Bean
     @ConditionalOnExpression("${app.outbox.enabled:false} and ${app.outbox.relay-enabled:true}")
     OutboxRelay outboxRelay(JdbcClient jdbc, TransactionTemplate tx, KafkaTemplate<String, String> kafka,
-                            OutboxProperties props) {
-        return new OutboxRelay(jdbc, tx, kafka, props);
+                            OutboxProperties props, OutboxTracing tracing) {
+        return new OutboxRelay(jdbc, tx, kafka, props, tracing);
+    }
+
+    /**
+     * outbox.backlog: rows not yet published. Normally near 0; a rising line means Kafka is down
+     * or the relay is stuck, and the business changes are piling up unannounced.
+     */
+    @Bean
+    @ConditionalOnExpression("${app.outbox.enabled:false}")
+    MeterBinder outboxBacklog(JdbcClient jdbc) {
+        return registry -> Gauge.builder("outbox.backlog", () -> {
+                    try {
+                        return jdbc.sql("SELECT count(*) FROM outbox WHERE published_at IS NULL")
+                                .query(Long.class).single();
+                    } catch (RuntimeException e) {
+                        return Double.NaN;   // database unreachable: no value rather than a wrong one
+                    }
+                })
+                .description("Outbox rows waiting to be published")
+                .register(registry);
     }
 }

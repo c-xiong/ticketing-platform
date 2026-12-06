@@ -1,0 +1,10 @@
+# Every JSON file in /var/lib/grafana/dashboards becomes a dashboard (edits in the UI aren't saved back).
+apiVersion: 1
+
+providers:
+  - name: ticketing
+    folder: Ticketing
+    type: file
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

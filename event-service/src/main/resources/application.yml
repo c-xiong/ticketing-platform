@@ -24,6 +24,10 @@ spring:
       port: ${REDIS_PORT:6379}
       timeout: 500ms          # fail fast: if Redis is slow, reads fall back to the database
   kafka:
+    template:
+      observation-enabled: true   # trace context into record headers
+    listener:
+      observation-enabled: true   # consumers continue the producer's trace
     # Paid registrations (outbox → registration-events, ticket-events → seat release) and the
     # kafka registration strategy.
     bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
@@ -99,10 +103,35 @@ app:
   instance-id: ${INSTANCE_ID:${HOSTNAME:local}}
 
 management:
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}   # every request, for a demo; production samples a fraction
+    export:
+      otlp:
+        enabled: ${TRACING_EXPORT_ENABLED:false}         # true in Compose, which runs Jaeger
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+  otlp:
+    metrics:
+      export:
+        enabled: false                                     # metrics are scraped by Prometheus instead
+  logging:
+    export:
+      otlp:
+        enabled: false                                     # logs stay on stdout (with traceId), not OTLP
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true                          # buckets, so Prometheus can compute p99 across instances
   endpoints:
     web:
       exposure:
-        include: health,info,metrics
+        include: health,info,metrics,prometheus
   endpoint:
     health:
       show-details: always    # fine for local learning; restrict in production

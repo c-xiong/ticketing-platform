@@ -62,12 +62,26 @@ final class TicketTestSupport {
         return rawWebhook(body, signature.sign(body), idempotencyKey);
     }
 
+    /** As the provider would call it from inside a trace of its own (W3C traceparent header). */
+    ResponseEntity<Map> tracedWebhook(PaymentNotification n, String idempotencyKey, String traceParent) {
+        String body = body(n);
+        return rawWebhook(body, signature.sign(body), idempotencyKey, traceParent);
+    }
+
     ResponseEntity<Map> rawWebhook(String body, String signatureHeader, String idempotencyKey) {
+        return rawWebhook(body, signatureHeader, idempotencyKey, null);
+    }
+
+    private ResponseEntity<Map> rawWebhook(String body, String signatureHeader, String idempotencyKey,
+                                           String traceParent) {
         return http.post().uri("/api/payments/webhook")
                 .contentType(MediaType.APPLICATION_JSON)
                 .headers(h -> {
                     if (signatureHeader != null) {
                         h.set(WebhookSignature.HEADER, signatureHeader);
+                    }
+                    if (traceParent != null) {
+                        h.set("traceparent", traceParent);
                     }
                     h.set("Idempotency-Key", idempotencyKey);
                 })

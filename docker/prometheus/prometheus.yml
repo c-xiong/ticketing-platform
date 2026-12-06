@@ -1,0 +1,17 @@
+# Prometheus pulls ("scrapes") each service's /actuator/prometheus every 5 s.
+# Targets are Compose service names, resolved by Docker's DNS.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: ticketing
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets:
+          - api-gateway:8080
+          - user-service:8081
+          - event-service-1:8082
+          - event-service-2:8082
+          - ticket-service:8084
+          - notification-service:8085

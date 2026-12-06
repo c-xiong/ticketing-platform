@@ -1,6 +1,12 @@
 # Whole stack:           docker compose up -d --build     -> http://localhost:3000
 # Only infrastructure:    docker compose up -d postgres create-databases redis kafka   (services from the IDE)
 # Stop:                  docker compose down              (add -v to wipe data)
+# Settings every Spring service gets: send traces to Jaeger, write logs as JSON (with traceId/spanId).
+x-telemetry: &telemetry
+  TRACING_EXPORT_ENABLED: "true"
+  OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+  LOGGING_STRUCTURED_FORMAT_CONSOLE: logstash
+
 services:
   postgres:
     image: postgres:18-alpine          # same tag as the Testcontainers image
@@ -51,6 +57,7 @@ services:
       args:
         SERVICE: user-service
     environment:
+      <<: *telemetry
       DB_URL: jdbc:postgresql://postgres:5432/users_db   # "postgres" = compose service name (Docker DNS)
       SPRING_PROFILES_ACTIVE: dev                        # local defaults and demo data
       REDIS_HOST: redis
@@ -101,6 +108,7 @@ services:
         SERVICE: event-service
     image: ticketing/event-service
     environment: &event-env
+      <<: *telemetry
       DB_URL: jdbc:postgresql://postgres:5432/events_db
       SPRING_PROFILES_ACTIVE: dev                        # loads demo events
       JWK_SET_URI: http://user-service:8081/.well-known/jwks.json
@@ -146,6 +154,7 @@ services:
       args:
         SERVICE: ticket-service
     environment:
+      <<: *telemetry
       DB_URL: jdbc:postgresql://postgres:5432/tickets_db
       JWK_SET_URI: http://user-service:8081/.well-known/jwks.json
       KAFKA_BOOTSTRAP: kafka:9092
@@ -173,6 +182,7 @@ services:
       args:
         SERVICE: notification-service
     environment:
+      <<: *telemetry
       DB_URL: jdbc:postgresql://postgres:5432/notifications_db
       JWK_SET_URI: http://user-service:8081/.well-known/jwks.json
       KAFKA_BOOTSTRAP: kafka:9092
@@ -197,6 +207,7 @@ services:
       args:
         SERVICE: api-gateway
     environment:
+      <<: *telemetry
       USER_SERVICE_URL: http://user-service:8081
       EVENT_SERVICE_1_URL: http://event-service-1:8082
       EVENT_SERVICE_2_URL: http://event-service-2:8082
@@ -232,6 +243,38 @@ services:
     depends_on:
       api-gateway:
         condition: service_healthy
+
+  # ---- Observability: traces (Jaeger), metrics (Prometheus), dashboards (Grafana) ----
+
+  # Receives OTLP traces from every service and stores them in memory. UI: http://localhost:16686
+  jaeger:
+    image: jaegertracing/jaeger:2.13.0
+    ports:
+      - "16686:16686"                                    # UI and query API
+      - "4318:4318"                                      # OTLP over HTTP (services running in the IDE)
+
+  # Scrapes /actuator/prometheus of every service every 5 s. UI: http://localhost:9090
+  prometheus:
+    image: prom/prometheus:v3.8.0
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+
+  # The "Ticketing overview" dashboard, provisioned from files. http://localhost:3001 (no login)
+  grafana:
+    image: grafana/grafana:12.3.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin                  # local demo only
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+    volumes:
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3001:3000"
+    depends_on:
+      - prometheus
 
 volumes:
   pgdata:

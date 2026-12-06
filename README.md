@@ -2,7 +2,7 @@
 
 An event registration and ticketing backend built for high-contention workloads: many users competing for a limited number of seats.
 
-**Stack:** Java 21 · Spring Boot 4.2 · Spring Cloud Gateway · Spring Security (JWT) · PostgreSQL 18 · Redis 8 (Lua, Streams, Redisson) · Kafka 4 (KRaft) · Flyway · Testcontainers · GitHub Actions · React + Vite (TypeScript)
+**Stack:** Java 21 · Spring Boot 4.2 · Spring Cloud Gateway · Resilience4j · Spring Security (JWT) · PostgreSQL 18 · Redis 8 (Lua, Streams, Redisson) · Kafka 4 (KRaft) · Flyway · OpenTelemetry · Prometheus · Grafana · Jaeger · Testcontainers · k6 · GitHub Actions · React + Vite (TypeScript)
 
 ## Architecture (current)
 
@@ -21,6 +21,9 @@ Browser ──▶ nginx (:3000, Docker) or Vite (:5173, dev)
 
 Kafka (KRaft):  event-service ──registration-events──▶ ticket-service ──ticket-events──▶ event-service
                                                                                     └──▶ notification-service
+
+Every service ──traces (OTLP)──▶ Jaeger (:16686)     Prometheus (:9090) ──scrapes /actuator/prometheus──▶ every service
+                                                     Grafana (:3001) ──▶ Prometheus, Jaeger
 ```
 
 Services verify tokens locally with user-service's cached public key. Every event-service response carries `X-Served-By` with the instance that handled it.
@@ -46,7 +49,7 @@ docker compose up -d --build     # http://localhost:3000
 docker compose down              # stop (add -v to wipe the database)
 ```
 
-nginx serves the built frontend on port 3000 and proxies `/api/*` to the gateway, which spreads event requests over two event-service containers.
+nginx serves the built frontend on port 3000 and proxies `/api/*` to the gateway, which spreads event requests over two event-service containers. Also started: Grafana with the "Ticketing overview" dashboard on http://localhost:3001, Jaeger on http://localhost:16686, Prometheus on http://localhost:9090.
 
 ### Option B: services from the IDE, for development (JDK 21+, Node 22+)
 
@@ -66,7 +69,7 @@ In IntelliJ IDEA, open the repository root and run the shared configuration **Al
 cd frontend && npm install && npm run dev
 ```
 
-Options A and B use the same ports (8080–8085), so stop one before starting the other.
+Options A and B use the same ports (8080–8085), so stop one before starting the other. To see traces from services run in the IDE, also start `jaeger` and set `TRACING_EXPORT_ENABLED=true`; they send to `localhost:4318`.
 
 Health checks through the gateway: `http://localhost:8080/health/{user,event,ticket,notification}`.
 
@@ -106,6 +109,29 @@ Integration tests (`*IT`) start a real PostgreSQL, Redis and Kafka in Docker thr
 - **Lifecycle:** `DRAFT → PUBLISHED → CANCELLED`; only drafts can be deleted. Only the organizer who created an event can change it, and other users' drafts are invisible (404).
 - **Search:** `GET /api/events?city=&tag=&from=&to=&size=&cursor=` returns `{ items, nextCursor }`. Keyset pagination on `(starts_at, id)`, backed by partial composite B-tree indexes and a GIN index on tags. On 100,000 rows, first pages take under 0.1 ms, and depth does not affect page time (see [benchmarks](docs/benchmarks.md)).
 - **Concurrent edits:** updates send the `version` they were based on; a stale or concurrent edit gets `409` instead of silently overwriting (optimistic locking with `@Version`).
+
+## Observability: metrics, traces, logs
+
+- **Metrics:** every service exposes `/actuator/prometheus`; Prometheus scrapes them. The Grafana dashboard **Ticketing overview** (provisioned from [`docker/grafana`](docker/grafana)) shows requests/s and p99 per service (from histograms, so p99 is correct across instances), the 5xx share, the gateway's 429s and 503 fallbacks, the event-detail cache hit rate, Kafka consumer lag, the outbox backlog and open circuit breakers.
+- **Traces:** OpenTelemetry (Spring Boot's starter, over Micrometer Observation), exported to Jaeger. The W3C `traceparent` travels through HTTP, Kafka record headers, and the **outbox table**: the row keeps the trace context of the request that wrote it, and the relay publishes it in that trace. So one paid registration is one trace, from the gateway through event-service, the outbox and Kafka to ticket-service.
+- **Logs:** in Docker, JSON lines with `traceId` and `spanId`. Searching for a trace id finds that request's lines in every service.
+
+```bash
+docker compose up -d --build
+scripts/trace-demo.sh      # registers and pays through the gateway, then prints both traces from Jaeger
+```
+
+```
+== register: http://localhost:16686/trace/7394600d...
+     0 ms  api-gateway           http post
+     5 ms  api-gateway           evalsha                       <- rate limiter (Redis Lua)
+    18 ms  event-service         http post /api/events/{eventId}/registrations
+   298 ms  event-service         outbox publish RegistrationHeld   <- relay thread, same trace
+   302 ms  event-service         registration-events send
+   487 ms  ticket-service        registration-events process   <- order opened
+```
+
+Design and trade-offs: [ADR 0012](docs/decisions/0012-observability.md).
 
 ## Protection at the gateway: rate limits, time limits, circuit breakers
 
