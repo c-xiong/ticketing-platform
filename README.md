@@ -4,7 +4,21 @@ An event registration and ticketing backend built for high-contention workloads:
 
 **Stack:** Java 21 · Spring Boot 4.2 · Spring Cloud Gateway · Resilience4j · Spring Security (JWT) · PostgreSQL 18 · Redis 8 (Lua, Streams, Redisson) · Kafka 4 (KRaft) · Flyway · OpenTelemetry · Prometheus · Grafana · Jaeger · Testcontainers · k6 · GitHub Actions · React + Vite (TypeScript)
 
-## Architecture (current)
+## Results at a glance
+
+Measured on one laptop (Apple M2, 8 cores, 16 GB; services, databases and the load generator side by side). Setups, raw tables and caveats are in [`docs/benchmarks.md`](docs/benchmarks.md). Most results come from a single run or a median of three; treat them as orders of magnitude, not as capacity figures.
+
+| Problem | What was done | Result |
+|---|---|---|
+| Event search over 100,000 events | Partial composite indexes, keyset pagination | First page **90–110× faster**; page at depth 50,000: **0.10 ms** keyset vs 16.7 ms `OFFSET` |
+| Hot event pages | Redis cache-aside, with null caching, mutex rebuild and TTL jitter | **1.7×** throughput (6,142 → 10,437 req/s), p95 17.7 → 6.6 ms, **99.8 %** hit rate |
+| 1,000 users, 100 seats, one instant | Conditional update → Redis Lua seat gate → asynchronous queue | **Exactly 100** registrations in every run. The gate rejects in one Redis call (p50 591 → 28 ms); the asynchronous path cuts p95 from 823 to **63 ms** |
+| Kafka down for 2 minutes during a sale | Transactional outbox, idempotent consumers | **50 / 50** payments accepted; nothing lost or applied twice; backlog published ≈1 s after recovery |
+| Unique visitors per event | HyperLogLog | 1 M visitors in **14 KB** (a set: 34 MB), −0.57 % error |
+| 10 clients flood the API at 15× normal load | Token-bucket rate limits per user/address | **99.3 %** of other clients' requests still succeed (43 % without limits). The test also exposed a bulkhead/circuit-breaker cascade, which was fixed |
+| "I paid and got no ticket" | OpenTelemetry through HTTP, Kafka and the outbox | One trace from the gateway to every consumer; JSON logs carry its id |
+
+## Architecture
 
 ```
 Browser ──▶ nginx (:3000, Docker) or Vite (:5173, dev)
@@ -31,14 +45,33 @@ Services verify tokens locally with user-service's cached public key. Every even
 | Module | Purpose |
 |---|---|
 | `common` | Shared conventions registered via Spring Boot auto-configuration: RFC 9457 `ProblemDetail` errors (including 401/403), JWT validation rules, `X-Served-By`, the transactional outbox and its Kafka relay, dead-letter error handling, the event contracts |
-| `api-gateway` | Spring Cloud Gateway: single entry point, path routing, load balancing with health checks |
+| `api-gateway` | Spring Cloud Gateway: single entry point, path routing, load balancing with health checks, rate limits, circuit breakers |
 | `user-service` | Registration, login, token issuing (RS256 + JWKS), rotating refresh tokens |
 | `event-service` | Event lifecycle (draft → published → cancelled), ownership, optimistic locking, keyset-paginated search, cached reads, registration with limited seats, scheduled jobs under a distributed lock |
 | `ticket-service` | Orders for paid events: state machine, payment window, HMAC-signed idempotent payment webhook, expiry scan, refunds |
 | `notification-service` | Consumes order outcomes and sends (simulated) emails, once per message |
 | `frontend` | React client |
 
-Design decisions are recorded in [`docs/decisions/`](docs/decisions/). Performance results, with machine and test parameters, are in [`docs/benchmarks.md`](docs/benchmarks.md).
+Design decisions are summarised [below](#design-decisions) and recorded in [`docs/decisions/`](docs/decisions/). Performance results, with machine and test parameters, are in [`docs/benchmarks.md`](docs/benchmarks.md).
+
+## Design decisions
+
+Each one records the context, the options considered and the trade-offs:
+
+| ADR | Decision |
+|---|---|
+| [0001](docs/decisions/0001-project-foundation.md) | Spring Boot 4.2, Maven modules, Flyway, Testcontainers instead of H2, a database per service, ProblemDetail errors |
+| [0002](docs/decisions/0002-authentication.md) | RS256 access tokens checked locally via JWKS, rotating refresh tokens |
+| [0003](docs/decisions/0003-event-search-and-concurrency-control.md) | Keyset pagination, indexes shaped by the queries, ownership checks, optimistic locking for edits |
+| [0004](docs/decisions/0004-registration-and-seat-allocation.md) | Seat allocation: conditional update vs pessimistic vs optimistic locking |
+| [0005](docs/decisions/0005-caching-event-reads.md) | Cache-aside for event reads: penetration, breakdown, avalanche |
+| [0006](docs/decisions/0006-gateway-multiple-instances-and-job-locks.md) | Gateway, two instances, distributed locks for scheduled jobs |
+| [0007](docs/decisions/0007-redis-seat-gate.md) | Redis Lua seat gate in front of the database, with reconciliation |
+| [0008](docs/decisions/0008-asynchronous-registration-stream-and-kafka.md) | Asynchronous registration: Redis Stream, then Kafka with the stream as outbox |
+| [0009](docs/decisions/0009-orders-payments-and-the-outbox.md) | Orders, signed idempotent payment webhook, transactional outbox, saga |
+| [0010](docs/decisions/0010-view-statistics-in-redis.md) | Trending (sorted sets) and unique visitors (HyperLogLog) |
+| [0011](docs/decisions/0011-rate-limiting-and-circuit-breaking.md) | Rate limits, time limits, circuit breakers and bulkheads at the gateway |
+| [0012](docs/decisions/0012-observability.md) | Metrics, traces across the outbox and Kafka, structured logs |
 
 ## Running locally
 
