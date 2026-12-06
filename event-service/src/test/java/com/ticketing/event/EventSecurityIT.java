@@ -65,6 +65,13 @@ class EventSecurityIT {
     }
 
     @Test
+    void myRegistrationStatusNeedsATokenAlthoughOtherEventReadsArePublic() {
+        ResponseEntity<Map> res = new EventTestClient(port).get("/api/events/1/registrations/me", null);
+
+        assertThat(res.getStatusCode().value()).isEqualTo(401);
+    }
+
+    @Test
     void missingTokenGets401() {
         ResponseEntity<Map> res = create(null);
 
