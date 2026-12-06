@@ -1,0 +1,71 @@
+### The API gateway (:8080): one entry point, routes by path, load-balances event-service.
+### Needs: user-service, event-service on :8082 AND :8083, and the gateway
+###   Docker:  docker compose up -d --build        (event-service-1, event-service-2, api-gateway)
+###   IDE:     run "All (IDE)" plus "EventService #2 (dev, :8083)"
+### Every event-service response carries X-Served-By: the instance that answered.
+
+### Routes the gateway knows (actuator endpoint of Spring Cloud Gateway)
+GET {{gateway}}/actuator/gateway/routes
+
+> {%
+    client.test("four routes", () => {
+        client.assert(response.status === 200);
+        const ids = response.body.map(r => r.route_id);
+        client.assert(ids.includes("user-service") && ids.includes("event-service"));
+    });
+%}
+
+### 1st request through the gateway: note X-Served-By in the response headers
+GET {{gateway}}/api/events?size=1
+
+> {%
+    client.test("served by an event-service instance", () => {
+        client.assert(response.status === 200);
+        client.assert(response.headers.valueOf("X-Served-By") !== null);
+    });
+    client.global.set("firstInstance", response.headers.valueOf("X-Served-By"));
+%}
+
+### 2nd request: round robin, so normally the OTHER instance answers
+GET {{gateway}}/api/events?size=1
+
+> {%
+    client.test("round robin (both instances up)", () => {
+        client.assert(response.status === 200);
+        client.assert(response.headers.valueOf("X-Served-By") !== client.global.get("firstInstance"),
+            "same instance twice: is the second instance running? (gateway health check drops stopped ones)");
+    });
+%}
+
+### /api/auth/** goes to user-service: log in through the gateway
+POST {{gateway}}/api/auth/login
+Content-Type: application/json
+
+{ "email": "alice@example.com", "password": "password123" }
+
+> {%
+    client.test("login via gateway", () => client.assert(response.status === 200));
+    client.global.set("gwToken", response.body.accessToken);
+%}
+
+### A token issued by user-service, used on event-service, both through the gateway
+GET {{gateway}}/api/registrations/mine
+Authorization: Bearer {{gwToken}}
+
+> {%
+    client.test("my registrations via gateway", () => client.assert(response.status === 200));
+%}
+
+### /health/event is rewritten by the gateway to event-service's /actuator/health
+GET {{gateway}}/health/event
+
+> {%
+    client.test("event-service UP", () => client.assert(response.body.status === "UP"));
+%}
+
+### Instance 2 directly (bypassing the gateway)
+GET {{event2}}/actuator/health
+
+> {%
+    client.test("instance 2 UP", () => client.assert(response.status === 200));
+%}

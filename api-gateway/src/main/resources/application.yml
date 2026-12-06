@@ -1,0 +1,59 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: api-gateway
+  cloud:
+    gateway:
+      server:
+        webflux:
+          routes:
+            # First matching route wins. "lb://name" = pick an instance of "name" via the load balancer.
+            - id: user-service
+              uri: ${USER_SERVICE_URL:http://localhost:8081}
+              predicates:
+                - Path=/api/auth/**,/api/users/**,/.well-known/**
+            - id: event-service
+              uri: lb://event-service
+              predicates:
+                - Path=/api/events/**,/api/registrations/**
+            # Health of each service through the gateway (the frontend shows it).
+            - id: user-health
+              uri: ${USER_SERVICE_URL:http://localhost:8081}
+              predicates:
+                - Path=/health/user
+              filters:
+                - SetPath=/actuator/health
+            - id: event-health
+              uri: lb://event-service
+              predicates:
+                - Path=/health/event
+              filters:
+                - SetPath=/actuator/health
+    # No service registry (Eureka, Consul): the instances are a static list. In Docker Compose the
+    # host names resolve through Docker's DNS; in Kubernetes a Service would do this job instead.
+    discovery:
+      client:
+        simple:
+          instances:
+            event-service:
+              - uri: ${EVENT_SERVICE_1_URL:http://localhost:8082}
+              - uri: ${EVENT_SERVICE_2_URL:http://localhost:8083}
+    loadbalancer:
+      # Round robin over the instances whose /actuator/health answers; a stopped instance drops out
+      # of the rotation within one interval instead of failing half the requests.
+      configurations: health-check
+      health-check:
+        interval: 5s
+        path:
+          default: /actuator/health
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,gateway
+  endpoint:
+    health:
+      show-details: always

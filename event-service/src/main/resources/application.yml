@@ -46,6 +46,15 @@ app:
     lock-wait: 50ms           # a request that didn't get the lock waits this long, then reads the cache again
     lock-max-waits: 20        # after that many waits it stops waiting and reads the database itself
     homepage-ttl: 60s         # logical expiry of the homepage list; the old list is served while one request rebuilds it
+  jobs:
+    enabled: ${JOBS_ENABLED:true}
+    # Which lock keeps a scheduled job to one instance at a time: jvm (synchronized, single instance
+    # only), redis (hand-written SET NX PX) or redisson (RLock with watchdog renewal).
+    lock: ${JOB_LOCK:redisson}
+    lock-watchdog-timeout: 30s   # Redisson: lock expires this long after its holder dies; renewed every third of it
+    reminder-interval: 60s
+  # Identifies this instance in logs, the X-Served-By header and event_reminders.sent_by.
+  instance-id: ${INSTANCE_ID:${HOSTNAME:local}}
 
 management:
   endpoints:

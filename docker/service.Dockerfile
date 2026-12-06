@@ -10,6 +10,7 @@ COPY mvnw pom.xml ./
 COPY common common
 COPY user-service user-service
 COPY event-service event-service
+COPY api-gateway api-gateway
 # Cache mount: the local Maven repository survives between builds, so dependencies download once.
 RUN --mount=type=cache,target=/root/.m2 \
     ./mvnw -B -q -pl ${SERVICE} -am package -DskipTests && \

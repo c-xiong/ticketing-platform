@@ -1,0 +1,10 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="EventService #2 (dev, :8083)" type="Application" factoryName="Application">
+    <option name="MAIN_CLASS_NAME" value="com.ticketing.event.EventServiceApplication" />
+    <module name="event-service" />
+    <option name="VM_PARAMETERS" value="-Dspring.profiles.active=dev -Dserver.port=8083 -Dapp.instance-id=event-service-2" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

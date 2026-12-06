@@ -39,6 +39,9 @@ class SecurityConfig {
                         // Every write needs ORGANIZER; EventService then checks it's the caller's own event.
                         .requestMatchers("/api/events", "/api/events/**").hasRole("ORGANIZER")
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
+                        // Metrics are read by Prometheus and developers. The gateway has no route to
+                        // /actuator, so from outside they are unreachable; inside the network they're open.
+                        .requestMatchers("/actuator/metrics", "/actuator/metrics/**", "/actuator/prometheus").permitAll()
                         .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(rs -> rs

@@ -1,4 +1,4 @@
-package com.ticketing.event.cache;
+package com.ticketing.event.lock;
 
 import java.time.Duration;
 import java.util.List;
@@ -9,7 +9,11 @@ import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Component;
 
 /**
- * A minimal lock in Redis, used so that only one request rebuilds an expired cache entry.
+ * A minimal hand-written lock in Redis. Used so that only one request rebuilds an expired cache
+ * entry, and (as one of the job locks) so that only one instance runs a scheduled job.
+ *
+ * Not reentrant, and no automatic renewal: if the work takes longer than the TTL, the lock is
+ * gone while the work is still running. {@link RedissonJobLock} handles that with a watchdog.
  *
  * Acquire: SET key token NX PX ttl. NX = only if the key does not exist, so exactly one caller
  * wins; PX = the key expires by itself, so a crashed holder cannot block everyone forever.
@@ -30,7 +34,7 @@ public class RedisMutex {
 
     private final StringRedisTemplate redis;
 
-    RedisMutex(StringRedisTemplate redis) {
+    public RedisMutex(StringRedisTemplate redis) {
         this.redis = redis;
     }
 

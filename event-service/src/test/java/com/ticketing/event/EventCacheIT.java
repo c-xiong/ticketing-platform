@@ -147,6 +147,18 @@ class EventCacheIT {
         assertThat(rebuilds.get()).isEqualTo(1);
     }
 
+    @Test
+    void hitCounterIsReadableAtTheMetricsEndpointWithoutAToken() {
+        long id = client.createPublished(organizer, newEvent("Metrics", "Chur", daysFromNow(3), List.of()));
+        title(id);
+        title(id);
+
+        ResponseEntity<Map> res = client.get("/actuator/metrics/cache.gets?tag=cache:event-detail&tag=result:hit", null);
+
+        assertThat(res.getStatusCode().value()).isEqualTo(200);
+        assertThat(res.getBody().get("name")).isEqualTo("cache.gets");
+    }
+
     // ---------- helpers ----------
 
     private String title(long id) {
