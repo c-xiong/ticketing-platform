@@ -18,6 +18,11 @@ spring:
     open-in-view: false       # no lazy loading during view rendering; keeps DB connections short
   flyway:
     locations: classpath:db/migration
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 500ms          # fail fast: if Redis is slow, reads fall back to the database
 
 app:
   security:
@@ -32,12 +37,21 @@ app:
     # All three are correct; they differ in throughput and failure modes. See docs/benchmarks.md.
     strategy: ${REGISTRATION_STRATEGY:conditional}
     optimistic-max-attempts: 3
+  cache:
+    enabled: ${CACHE_ENABLED:true}
+    detail-ttl: 30m           # event detail, plus up to ttl-jitter (20%) so keys written together don't expire together
+    ttl-jitter: 0.2
+    null-ttl: 2m              # "no public event with this id": short, so a newly published event appears soon
+    lock-ttl: 3s              # rebuild lock: longer than one database load, short enough to recover after a crash
+    lock-wait: 50ms           # a request that didn't get the lock waits this long, then reads the cache again
+    lock-max-waits: 20        # after that many waits it stops waiting and reads the database itself
+    homepage-ttl: 60s         # logical expiry of the homepage list; the old list is served while one request rebuilds it
 
 management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,metrics
   endpoint:
     health:
       show-details: always    # fine for local learning; restrict in production

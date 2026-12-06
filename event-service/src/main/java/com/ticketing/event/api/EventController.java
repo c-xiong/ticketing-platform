@@ -58,7 +58,7 @@ public class EventController {
                      @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant from,
                      @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant to,
                      @RequestParam(required = false) String cursor,
-                     @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+                     @RequestParam(defaultValue = "" + EventService.HOMEPAGE_SIZE) @Min(1) @Max(100) int size) {
         return service.searchPublished(city, tag, from, to, cursor, size);
     }
 
@@ -74,7 +74,7 @@ public class EventController {
     @GetMapping("/{id}")
     EventResponse get(@PathVariable long id, @AuthenticationPrincipal Jwt jwt) {
         // jwt is null for anonymous callers: this endpoint is public, a token only adds the owner's view.
-        return EventResponse.from(service.getVisible(id, jwt == null ? null : userId(jwt)));
+        return service.getForReader(id, jwt == null ? null : userId(jwt));
     }
 
     @Operation(summary = "Create an event as DRAFT (organizers)", security = @SecurityRequirement(name = "bearer"))

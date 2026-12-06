@@ -1,0 +1,71 @@
+### Caching of event reads (Redis). Run top to bottom against the "local" environment.
+### Watch the keys while you run it:  docker compose exec redis redis-cli MONITOR
+### or list them:                      docker compose exec redis redis-cli --scan --pattern 'event:*'
+
+### Homepage list (no parameters): served from the "event:homepage" key, logically expired every 60 s
+GET {{event}}/api/events
+
+> {%
+    client.test("homepage list", () => {
+        client.assert(response.status === 200);
+        client.assert(Array.isArray(response.body.items));
+    });
+    if (response.body.items.length > 0) client.global.set("cachedEventId", response.body.items[0].id);
+%}
+
+### Event detail, 1st read: cache miss -> database -> written to "event:detail:<id>" (TTL 30 min + jitter)
+GET {{event}}/api/events/{{cachedEventId}}
+
+> {%
+    client.test("200 from the database", () => client.assert(response.status === 200));
+%}
+
+### Event detail, 2nd read: cache hit (look at cache.gets result=hit below, it went up by one)
+GET {{event}}/api/events/{{cachedEventId}}
+
+> {%
+    client.test("200 from the cache", () => client.assert(response.status === 200));
+%}
+
+### Hit counter of the detail cache
+GET {{event}}/actuator/metrics/cache.gets?tag=cache:event-detail&tag=result:hit
+
+> {%
+    client.test("hit counter exists", () => {
+        client.assert(response.status === 200);
+        client.assert(response.body.measurements[0].value >= 1);
+    });
+%}
+
+### Miss counter of the detail cache (hit rate = hit / (hit + miss))
+GET {{event}}/actuator/metrics/cache.gets?tag=cache:event-detail&tag=result:miss
+
+> {%
+    client.test("miss counter exists", () => client.assert(response.status === 200));
+%}
+
+### Penetration: an id that doesn't exist. The 404 is cached as an empty string for 2 minutes,
+### so repeating this request never reaches the database (redis-cli GET event:detail:987654321 -> "")
+GET {{event}}/api/events/987654321
+
+> {%
+    client.test("404, and cached as missing", () => {
+        client.assert(response.status === 404);
+        client.assert(response.contentType.mimeType === "application/problem+json");
+    });
+%}
+
+### Same unknown id again: answered from the cached "missing" entry
+GET {{event}}/api/events/987654321
+
+> {%
+    client.test("still 404", () => client.assert(response.status === 404));
+%}
+
+### Errors talking to Redis (reads then fall back to the database). 0 while Redis is healthy.
+GET {{event}}/actuator/metrics/cache.errors
+
+> {%
+    client.test("200 or 404 (no error recorded yet)", () =>
+        client.assert(response.status === 200 || response.status === 404));
+%}

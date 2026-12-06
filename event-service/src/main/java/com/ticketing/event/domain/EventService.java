@@ -15,6 +15,9 @@ import com.ticketing.event.api.EventPage;
 import com.ticketing.event.api.EventRequests.CreateEventRequest;
 import com.ticketing.event.api.EventRequests.UpdateEventRequest;
 import com.ticketing.event.api.EventResponse;
+import com.ticketing.event.cache.EventDetailCache;
+import com.ticketing.event.cache.EventDetailCache.Lookup;
+import com.ticketing.event.cache.HomepageCache;
 import com.ticketing.event.registration.SeatRepository;
 import com.ticketing.event.search.Cursor;
 import com.ticketing.event.search.EventSearchCriteria;
@@ -23,25 +26,47 @@ import com.ticketing.event.search.EventSearchRepository;
 /**
  * Use cases for events. Authorization by role happens in SecurityConfig; this class adds the
  * per-resource checks (is this YOUR event?) and optimistic-lock handling.
+ *
+ * Caching: the public reads (one event, the homepage list) go through Redis. Every write deletes
+ * the cached event after its transaction commits. Writes and registration never read from the
+ * cache: decisions are made on the database row.
  */
 @Service
 public class EventService {
 
+    /** Page size of the homepage list (GET /api/events without any parameter). */
+    public static final int HOMEPAGE_SIZE = 20;
+
     private final EventRepository events;
     private final EventSearchRepository search;
     private final SeatRepository seats;
+    private final EventDetailCache detailCache;
+    private final HomepageCache homepageCache;
     private final Clock clock;
 
-    EventService(EventRepository events, EventSearchRepository search, SeatRepository seats, Clock clock) {
+    EventService(EventRepository events, EventSearchRepository search, SeatRepository seats,
+                 EventDetailCache detailCache, HomepageCache homepageCache, Clock clock) {
         this.events = events;
         this.search = search;
         this.seats = seats;
+        this.detailCache = detailCache;
+        this.homepageCache = homepageCache;
         this.clock = clock;
     }
 
     // ---------- reads ----------
 
     public EventPage searchPublished(String city, String tag, Instant from, Instant to, String cursor, int size) {
+        boolean homepage = city == null && tag == null && from == null && to == null && cursor == null
+                && size == HOMEPAGE_SIZE;
+        if (homepage) {
+            // Everyone's first request: served from the cache, rebuilt at most once per homepage-ttl.
+            return homepageCache.get(() -> searchFromDatabase(null, null, null, null, null, HOMEPAGE_SIZE));
+        }
+        return searchFromDatabase(city, tag, from, to, cursor, size);
+    }
+
+    private EventPage searchFromDatabase(String city, String tag, Instant from, Instant to, String cursor, int size) {
         EventSearchCriteria criteria = new EventSearchCriteria(
                 blankToNull(city), Tags.normalize(blankToNull(tag)), from != null ? from : clock.instant(), to);
         Cursor after = cursor == null ? null : Cursor.decode(cursor);
@@ -51,7 +76,23 @@ public class EventService {
         boolean hasMore = rows.size() > size;
         List<EventResponse> page = hasMore ? rows.subList(0, size) : rows;
         String next = hasMore ? new Cursor(page.getLast().startsAt(), page.getLast().id()).encode() : null;
-        return new EventPage(page, next);
+        return new EventPage(List.copyOf(page), next);
+    }
+
+    /**
+     * GET /api/events/{id}. Public events come from the cache. A draft is only shown to its owner,
+     * and that (rare) read goes to the database; for everyone else it is a 404, exactly like an id
+     * that doesn't exist, and both answers are cached, so probing ids never reaches the database.
+     */
+    public EventResponse getForReader(long id, Long userId) {
+        Lookup lookup = detailCache.get(id, () -> events.findById(id)
+                .map(e -> e.isVisibleTo(null) ? new Lookup.Found(EventResponse.from(e)) : new Lookup.Draft(e.getOwnerId()))
+                .orElseGet(Lookup.Missing::new));
+        return switch (lookup) {
+            case Lookup.Found f -> f.event();
+            case Lookup.Draft d when userId != null && d.ownerId() == userId -> EventResponse.from(getVisible(id, userId));
+            default -> throw new ResourceNotFoundException("Event", id);
+        };
     }
 
     /** userId is null for anonymous callers. Someone else's draft is reported as 404, not 403: don't reveal it exists. */
@@ -76,6 +117,8 @@ public class EventService {
         Event event = events.save(new Event(ownerId, req.title(), req.description(), req.city(),
                 req.startsAt(), req.capacity(), req.tags()));
         seats.create(event.getId(), event.getCapacity());   // same transaction: both rows or neither
+        // An earlier GET of this id may have cached "missing"; drop it so the owner sees the draft.
+        detailCache.evictAfterCommit(event.getId());
         return event;
     }
 
@@ -99,21 +142,21 @@ public class EventService {
         if (capacityChange != 0 && !seats.adjustRemaining(id, capacityChange)) {
             throw new ConflictException("Capacity cannot be lower than the number of people already registered");
         }
-        return flush(event);
+        return flushAndEvict(event);
     }
 
     @Transactional
     public Event publish(long id, long userId) {
         Event event = loadOwned(id, userId);
         event.publish();
-        return flush(event);
+        return flushAndEvict(event);
     }
 
     @Transactional
     public Event cancel(long id, long userId) {
         Event event = loadOwned(id, userId);
         event.cancel();
-        return flush(event);
+        return flushAndEvict(event);
     }
 
     @Transactional
@@ -121,6 +164,7 @@ public class EventService {
         Event event = loadOwned(id, userId);
         event.assertDeletable();
         events.delete(event);
+        detailCache.evictAfterCommit(id);
     }
 
     /** Visible-but-not-yours is 403 (you can see it, you may not change it). */
@@ -132,10 +176,15 @@ public class EventService {
         return event;
     }
 
-    /** Write now (inside the transaction) so a version conflict surfaces here, where we can translate it. */
-    private Event flush(Event event) {
+    /**
+     * Write now (inside the transaction) so a version conflict surfaces here, where we can
+     * translate it. Then schedule the cache delete for after the commit (update DB, then delete cache).
+     */
+    private Event flushAndEvict(Event event) {
         try {
-            return events.saveAndFlush(event);
+            Event saved = events.saveAndFlush(event);
+            detailCache.evictAfterCommit(saved.getId());
+            return saved;
         } catch (ObjectOptimisticLockingFailureException e) {
             throw new ConflictException("Event was modified concurrently; reload and try again");
         }
