@@ -33,8 +33,10 @@ app:
       jwk-set-uri: ${JWK_SET_URI:http://localhost:8081/.well-known/jwks.json}
   registration:
     # How a seat is taken under concurrency: conditional (UPDATE ... WHERE remaining > 0),
-    # pessimistic (SELECT ... FOR UPDATE) or optimistic (version check + retry).
-    # All three are correct; they differ in throughput and failure modes. See docs/benchmarks.md.
+    # pessimistic (SELECT ... FOR UPDATE), optimistic (version check + retry), or redis (a Lua
+    # script in Redis admits at most as many requests as there are seats; only those reach the
+    # database, which then takes the seat with the conditional update).
+    # All are correct; they differ in throughput and failure modes. See docs/benchmarks.md.
     strategy: ${REGISTRATION_STRATEGY:conditional}
     optimistic-max-attempts: 3
   cache:
@@ -53,6 +55,7 @@ app:
     lock: ${JOB_LOCK:redisson}
     lock-watchdog-timeout: 30s   # Redisson: lock expires this long after its holder dies; renewed every third of it
     reminder-interval: 60s
+    reconciliation-interval: 30s   # Redis seat gate vs PostgreSQL; a mismatch is repaired when seen twice in a row
   # Identifies this instance in logs, the X-Served-By header and event_reminders.sent_by.
   instance-id: ${INSTANCE_ID:${HOSTNAME:local}}
 

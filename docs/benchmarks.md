@@ -116,3 +116,43 @@ For each setting (`CACHE_ENABLED=false`, then `true`) and read type: a 10 s warm
 - **The gain is smaller than "Redis is 100× faster than PostgreSQL" suggests**: the data set (1000 rows) fits in PostgreSQL's memory, and a cached request still pays for HTTP, the security filter chain, a Redis round trip and JSON (de)serialization. The homepage entry is about 10 KB of JSON that is parsed and re-serialized on every hit; caching the serialized response would cut that.
 - **Max latency rises to about 2–3.5 s with the cache on.** Those are single outliers, at p99 and below everything is faster. They look like the TCP SYN retransmission timeouts seen in the registration benchmark (≈1 s steps), but k6 keeps connections alive here, so that is a guess; not investigated further.
 - An earlier run of the same script (before the metrics endpoint was reachable, so without hit rate) gave similar detail numbers (cache off 5627–6344, on 7227–11249 req/s) but a smaller homepage gain (cache off 4039–6214, on 4392–5996 req/s). Run-to-run spread on this laptop is large; treat the ratios as rough.
+
+## 2026-12-06 — Registration under contention: the Redis seat gate
+
+**Same script and parameters as the 2026-12-02 baseline** ([`scripts/bench/registration.sh`](../scripts/bench/registration.sh)): 1000 users, one `POST /api/events/{id}/registrations` each at the same moment, 100 seats, warm-up burst + 3 measured bursts per strategy, database check after every burst. New: the `redis` strategy ([ADR 0007](decisions/0007-redis-seat-gate.md)), and event-service now uses Redis database 7 (flushed per strategy) with scheduled jobs off. The script loads each event's stock key into Redis the way publishing does, since it creates events with SQL. The three database strategies were run again in the same session so that all four are compared under the same conditions.
+
+| Strategy | Run | 201 | SOLD_OUT | BUSY | other | Burst (ms) | Req/s | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | DB: registered + remaining |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| conditional | 1 | 100 | 900 | 0 | 0 | 1482 | 674 | 637 | 1026 | 1215 | 1443 | 100 + 0 = 100 ✓ |
+| conditional | 2 | 100 | 900 | 0 | 0 | 1193 | 837 | 486 | 779 | 966 | 1147 | 100 + 0 = 100 ✓ |
+| conditional | 3 | 100 | 900 | 0 | 0 | 1112 | 898 | 591 | 823 | 939 | 1063 | 100 + 0 = 100 ✓ |
+| conditional | read (control) | – | – | – | 0 | 1010 | 989 | 79 | 441 | 566 | 818 | – |
+| pessimistic | 1 | 100 | 900 | 0 | 0 | 1114 | 897 | 706 | 866 | 991 | 1111 | 100 + 0 = 100 ✓ |
+| pessimistic | 2 | 100 | 900 | 0 | 0 | 1343 | 744 | 594 | 836 | 969 | 1296 | 100 + 0 = 100 ✓ |
+| pessimistic | 3 | 100 | 900 | 0 | 0 | 1074 | 930 | 760 | 899 | 931 | 1072 | 100 + 0 = 100 ✓ |
+| pessimistic | read (control) | – | – | – | 0 | 1301 | 768 | 259 | 802 | 1018 | 1288 | – |
+| optimistic | 1 | 100 | 900 | 0 | 0 | 2075 | 481 | 1142 | 1475 | 1665 | 1858 | 100 + 0 = 100 ✓ |
+| optimistic | 2 | 100 | 900 | 0 | 0 | 1529 | 653 | 815 | 1180 | 1311 | 1527 | 100 + 0 = 100 ✓ |
+| optimistic | 3 | 100 | 900 | 0 | 0 | 1367 | 731 | 595 | 1045 | 1167 | 1339 | 100 + 0 = 100 ✓ |
+| optimistic | read (control) | – | – | – | 0 | 708 | 1411 | 49 | 221 | 302 | 632 | – |
+| **redis** | 1 | 100 | 900 | 0 | 0 | 1298 | 770 | 311 | 1103 | 1162 | 1215 | 100 + 0 = 100 ✓ |
+| **redis** | 2 | 100 | 900 | 0 | 0 | 1301 | 768 | 28 | 1069 | 1142 | 1185 | 100 + 0 = 100 ✓ |
+| **redis** | 3 | 100 | 900 | 0 | 0 | 1390 | 719 | 8 | 1011 | 1175 | 1370 | 100 + 0 = 100 ✓ |
+| redis | read (control) | – | – | – | 0 | 1271 | 786 | 361 | 852 | 1079 | 1225 | – |
+
+**Median of the 3 runs (each column separately):**
+
+| Strategy | Burst (ms) | Req/s | p50 (ms) | p95 (ms) | p99 (ms) | Errors |
+|---|---:|---:|---:|---:|---:|---:|
+| conditional | 1193 | 837 | 591 | 823 | 966 | 0 |
+| pessimistic | 1114 | 897 | 706 | 866 | 969 | 0 |
+| optimistic | 1529 | 653 | 815 | 1180 | 1311 | 0 |
+| **redis gate** | 1301 | 768 | **28** | 1069 | 1162 | 0 |
+
+**Observations:**
+
+- **Correct in every measured run:** exactly 100 registrations and 0 seats left for all four strategies; no 5xx. The Redis gate turned 900 requests away per burst without a database call.
+- **The median request got much faster with the gate:** p50 591 ms (conditional) → 28 ms (runs: 311, 28, 8 ms; it fell as the JVM warmed up). A request rejected by the Lua script costs one Redis round trip instead of a transaction waiting on the seat row.
+- **The burst and the tail did not improve:** burst ≈ 1.1–1.4 s, p95 ≈ 1.0–1.1 s for all strategies, the same as the read-only control. As in the baseline, the tail is set by accepting 1000 TCP connections at once (listen backlog, SYN retransmission), not by seat allocation. A burst test of this shape can't show more than that; the next step is a sustained-rate test or more client hosts.
+- **Warm-up burst of the redis strategy (not counted):** 6 of 1000 requests failed with "connection refused"/"connection reset" right after the service started; the measured runs had none.
+- Run-to-run spread is large (optimistic run 1 vs 3: 481 vs 731 req/s); compare medians, and read differences below ~20 % as noise.

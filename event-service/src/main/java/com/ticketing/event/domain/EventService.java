@@ -19,6 +19,7 @@ import com.ticketing.event.cache.EventDetailCache;
 import com.ticketing.event.cache.EventDetailCache.Lookup;
 import com.ticketing.event.cache.HomepageCache;
 import com.ticketing.event.registration.SeatRepository;
+import com.ticketing.event.registration.redis.SeatInventoryLoader;
 import com.ticketing.event.search.Cursor;
 import com.ticketing.event.search.EventSearchCriteria;
 import com.ticketing.event.search.EventSearchRepository;
@@ -42,15 +43,18 @@ public class EventService {
     private final SeatRepository seats;
     private final EventDetailCache detailCache;
     private final HomepageCache homepageCache;
+    private final SeatInventoryLoader seatGate;
     private final Clock clock;
 
     EventService(EventRepository events, EventSearchRepository search, SeatRepository seats,
-                 EventDetailCache detailCache, HomepageCache homepageCache, Clock clock) {
+                 EventDetailCache detailCache, HomepageCache homepageCache, SeatInventoryLoader seatGate,
+                 Clock clock) {
         this.events = events;
         this.search = search;
         this.seats = seats;
         this.detailCache = detailCache;
         this.homepageCache = homepageCache;
+        this.seatGate = seatGate;
         this.clock = clock;
     }
 
@@ -142,6 +146,9 @@ public class EventService {
         if (capacityChange != 0 && !seats.adjustRemaining(id, capacityChange)) {
             throw new ConflictException("Capacity cannot be lower than the number of people already registered");
         }
+        if (event.getStatus() == EventStatus.PUBLISHED) {
+            seatGate.updateAfterCommit(id, capacityChange, event.getStartsAt());   // keep the Redis gate in step
+        }
         return flushAndEvict(event);
     }
 
@@ -149,6 +156,7 @@ public class EventService {
     public Event publish(long id, long userId) {
         Event event = loadOwned(id, userId);
         event.publish();
+        seatGate.loadAfterCommit(id);       // registration opens: put the seats into Redis
         return flushAndEvict(event);
     }
 
@@ -156,6 +164,7 @@ public class EventService {
     public Event cancel(long id, long userId) {
         Event event = loadOwned(id, userId);
         event.cancel();
+        seatGate.removeAfterCommit(id);     // registration closes
         return flushAndEvict(event);
     }
 

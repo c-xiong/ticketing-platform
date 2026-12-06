@@ -6,14 +6,15 @@
 # Usage:  docker compose up -d postgres redis && scripts/bench/registration.sh
 #
 # Isolation from development data: its own databases (users_k6, events_k6, recreated on every
-# run), Redis database 5, and its own ports (18081, 18082). k6 runs from its Docker image.
+# run), Redis databases 5 (user-service) and 7 (event-service, flushed per strategy), and its own
+# ports (18081, 18082). k6 runs from its Docker image.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 USERS=${USERS:-1000}
 CAPACITY=${CAPACITY:-100}
 RUNS=${RUNS:-3}                              # measured runs per strategy, after one warm-up run
-STRATEGIES=${STRATEGIES:-"conditional pessimistic optimistic"}
+STRATEGIES=${STRATEGIES:-"conditional pessimistic optimistic redis"}
 EVENT_POOL=${EVENT_POOL:-10}                 # event-service DB connection pool (application default: 10)
 K6_IMAGE=grafana/k6:2.4.0
 PASSWORD=bench-password-1
@@ -55,12 +56,18 @@ seq 1 "$USERS" | xargs -P 8 -I{} curl -fs -o /dev/null -X POST "http://localhost
   -H 'Content-Type: application/json' -d "{\"email\":\"bench{}@example.com\",\"password\":\"$PASSWORD\"}"
 
 new_event() {   # a fresh published event with CAPACITY seats; prints its id
-  psql_q -d events_k6 <<SQL
+  local id
+  id=$(psql_q -d events_k6 <<SQL
 WITH e AS (
   INSERT INTO events (owner_id, title, city, starts_at, capacity, status)
   VALUES (1, 'Bench', 'Zurich', now() + interval '30 days', $CAPACITY, 'PUBLISHED') RETURNING id)
 INSERT INTO event_seats (event_id, remaining) SELECT id, $CAPACITY FROM e RETURNING event_id;
 SQL
+)
+  # Publishing through the API would load the Redis seat gate; inserted by SQL, we load it here.
+  # Only the redis strategy reads it.
+  docker compose exec -T redis redis-cli -n 7 SET "seat:{$id}:stock" "$CAPACITY" EX 86400 >/dev/null
+  echo "$id"
 }
 
 run_k6() {   # $1 = event id, $2 = summary file name, $3 = mode (register | read)
@@ -86,7 +93,9 @@ echo "event-service pool size: $EVENT_POOL"
 echo "| Strategy | Run | 201 | SOLD_OUT | BUSY | other | Burst (ms) | Req/s | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | DB: registered + remaining |"
 echo "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"
 for strategy in $STRATEGIES; do
+  docker compose exec -T redis redis-cli -n 7 FLUSHDB >/dev/null
   DB_URL=jdbc:postgresql://localhost:5432/events_k6 SERVER_PORT=$EVENT_PORT REGISTRATION_STRATEGY=$strategy \
+  SPRING_DATA_REDIS_DATABASE=7 JOBS_ENABLED=false \
   SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=$EVENT_POOL \
   JWK_SET_URI=http://localhost:$USER_PORT/.well-known/jwks.json \
     java -jar event-service/target/event-service-0.1.0-SNAPSHOT.jar >"$WORK/event-$strategy.log" 2>&1 &

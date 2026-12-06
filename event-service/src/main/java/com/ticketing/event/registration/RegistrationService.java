@@ -45,13 +45,15 @@ public class RegistrationService {
 
     @Transactional
     public Registration register(long eventId, long userId) {
-        Event event = events.getVisible(eventId, userId);   // 404 for unknown ids and other people's drafts
-        if (event.getStatus() != EventStatus.PUBLISHED) {
-            throw new ConflictException(NOT_OPEN, "Registration is only open for published events");
-        }
-        if (!event.getStartsAt().isAfter(clock.instant())) {
-            throw new ConflictException(NOT_OPEN, "The event has already started");
-        }
+        return register(eventId, userId, null);
+    }
+
+    /**
+     * @param id the registration id, if the caller generated one already; null = database sequence
+     */
+    @Transactional
+    public Registration register(long eventId, long userId, Long id) {
+        requireOpen(eventId, userId);
         // Fast path: an obvious repeat doesn't need to take a seat first. Not a guarantee on its
         // own (two requests can both pass it); the unique constraint below is.
         if (registrations.exists(eventId, userId)) {
@@ -61,11 +63,24 @@ public class RegistrationService {
             throw new ConflictException(SOLD_OUT, "No seats left for this event");
         }
         try {
-            return registrations.insert(eventId, userId);
+            return registrations.insert(id, eventId, userId);
         } catch (DuplicateKeyException e) {
             // A concurrent request from the same user got in first. Throwing rolls back our seat.
             throw alreadyRegistered();
         }
+    }
+
+    /** 404 for unknown ids and other people's drafts; 409 NOT_OPEN unless published and not started. */
+    @Transactional(readOnly = true)
+    public Event requireOpen(long eventId, long userId) {
+        Event event = events.getVisible(eventId, userId);
+        if (event.getStatus() != EventStatus.PUBLISHED) {
+            throw new ConflictException(NOT_OPEN, "Registration is only open for published events");
+        }
+        if (!event.getStartsAt().isAfter(clock.instant())) {
+            throw new ConflictException(NOT_OPEN, "The event has already started");
+        }
+        return event;
     }
 
     @Transactional(readOnly = true)
@@ -84,7 +99,7 @@ public class RegistrationService {
 
     public record Availability(long eventId, int capacity, int remaining) { }
 
-    private static ConflictException alreadyRegistered() {
+    static ConflictException alreadyRegistered() {
         return new ConflictException(ALREADY_REGISTERED, "You are already registered for this event");
     }
 }

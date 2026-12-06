@@ -1,6 +1,6 @@
 package com.ticketing.event.registration;
 
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
@@ -16,7 +16,7 @@ import org.springframework.stereotype.Component;
  * plus the registration insert.
  */
 @Component
-@ConditionalOnProperty(name = "app.registration.strategy", havingValue = "conditional", matchIfMissing = true)
+@ConditionalOnExpression("'${app.registration.strategy:conditional}' matches 'conditional|redis|redis-stream|kafka'")
 class ConditionalUpdateSeatAllocator implements SeatAllocator {
 
     private final JdbcClient jdbc;

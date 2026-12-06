@@ -25,6 +25,17 @@ public class RegistrationRepository {
         this.jdbc = jdbc;
     }
 
+    public java.util.Optional<Registration> find(long eventId, long userId) {
+        return jdbc.sql("""
+                        SELECT id, event_id, user_id, created_at FROM registrations
+                         WHERE event_id = :e AND user_id = :u
+                        """)
+                .param("e", eventId)
+                .param("u", userId)
+                .query(RegistrationRepository::mapRegistration)
+                .optional();
+    }
+
     public boolean exists(long eventId, long userId) {
         return jdbc.sql("SELECT EXISTS (SELECT 1 FROM registrations WHERE event_id = :e AND user_id = :u)")
                 .param("e", eventId)
@@ -38,11 +49,17 @@ public class RegistrationRepository {
      * (event_id, user_id) is the real guarantee of "one registration per user".
      */
     public Registration insert(long eventId, long userId) {
+        return insert(null, eventId, userId);
+    }
+
+    /** @param id a generated id, or null to take the next value of the identity column */
+    public Registration insert(Long id, long eventId, long userId) {
         return jdbc.sql("""
-                        INSERT INTO registrations (event_id, user_id)
-                        VALUES (:e, :u)
+                        INSERT INTO registrations (id, event_id, user_id)
+                        VALUES (COALESCE(:id, nextval(pg_get_serial_sequence('registrations', 'id'))), :e, :u)
                         RETURNING id, event_id, user_id, created_at
                         """)
+                .param("id", id, java.sql.Types.BIGINT)
                 .param("e", eventId)
                 .param("u", userId)
                 .query(RegistrationRepository::mapRegistration)

@@ -14,6 +14,9 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.ticketing.event.registration.RegistrationRepository.MyRegistration;
 import com.ticketing.event.registration.RegistrationRepository.Registration;
+import com.ticketing.event.registration.Registrar;
+import com.ticketing.event.registration.RegistrationResult.Pending;
+import com.ticketing.event.registration.RegistrationResult.Registered;
 import com.ticketing.event.registration.RegistrationService;
 import com.ticketing.event.registration.RegistrationService.Availability;
 
@@ -30,8 +33,10 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 public class RegistrationController {
 
     private final RegistrationService service;
+    private final Registrar registrar;
 
-    RegistrationController(RegistrationService service) {
+    RegistrationController(RegistrationService service, Registrar registrar) {
+        this.registrar = registrar;
         this.service = service;
     }
 
@@ -39,14 +44,26 @@ public class RegistrationController {
             description = "Takes one seat. A 409 body carries a `code`: SOLD_OUT, ALREADY_REGISTERED or "
                     + "REGISTRATION_NOT_OPEN (event not published, or already started).")
     @ApiResponse(responseCode = "201", description = "Registered")
+    @ApiResponse(responseCode = "202", description = "Seat held, registration queued (asynchronous strategies); "
+            + "follow Location for its status")
     @ApiResponse(responseCode = "404", description = "No such event, or someone else's draft",
             content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))
     @ApiResponse(responseCode = "409", description = "Sold out, already registered, or not open",
             content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))
     @PostMapping("/api/events/{eventId}/registrations")
-    ResponseEntity<Registration> register(@PathVariable long eventId, @AuthenticationPrincipal Jwt jwt) {
-        Registration saved = service.register(eventId, userId(jwt));
-        return ResponseEntity.created(URI.create("/api/registrations/" + saved.id())).body(saved);
+    ResponseEntity<?> register(@PathVariable long eventId, @AuthenticationPrincipal Jwt jwt) {
+        return switch (registrar.register(eventId, userId(jwt))) {
+            case Registered(Registration saved) ->
+                    ResponseEntity.created(URI.create("/api/registrations/" + saved.id())).body(saved);
+            case Pending pending -> ResponseEntity.accepted()
+                    .location(URI.create("/api/events/" + eventId + "/registrations/me"))
+                    .body(new RegistrationStatus(RegistrationStatus.PENDING, null, null));
+        };
+    }
+
+    /** Where my registration for this event stands: REGISTERED, PENDING (queued), REJECTED or NONE. */
+    public record RegistrationStatus(String status, Registration registration, String reason) {
+        static final String PENDING = "PENDING";
     }
 
     @Operation(summary = "Free seats of an event", description = "Public for published events.")

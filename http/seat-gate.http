@@ -1,0 +1,121 @@
+### The Redis seat gate. Start event-service with REGISTRATION_STRATEGY=redis
+### (IDE: add it to the run configuration's environment; Docker: set it in compose.yaml), then run top to bottom.
+### Watch Redis while you run it:   docker compose exec redis redis-cli MONITOR
+### Look at the keys of an event:   docker compose exec redis redis-cli GET "seat:{ID}:stock"
+###                                 docker compose exec redis redis-cli SMEMBERS "seat:{ID}:users"
+
+### ---------- Setup: olivia publishes an event with 2 seats ----------
+
+### Log in as the demo ORGANIZER
+POST {{gateway}}/api/auth/login
+Content-Type: application/json
+
+{ "email": "olivia@example.com", "password": "password123" }
+
+> {% client.global.set("organizerToken", response.body.accessToken); %}
+
+### Create (draft: nothing in Redis yet)
+POST {{gateway}}/api/events
+Authorization: Bearer {{organizerToken}}
+Content-Type: application/json
+
+{ "title": "Gate Demo", "description": "Created from seat-gate.http", "city": "Lausanne",
+  "startsAt": "2027-05-01T19:00:00Z", "capacity": 2, "tags": ["demo"] }
+
+> {%
+    client.test("201", () => client.assert(response.status === 201));
+    client.global.set("gateEventId", response.body.id);
+%}
+
+### Publish: after the commit, seat:{id}:stock = 2 appears in Redis (expires when the event starts)
+POST {{gateway}}/api/events/{{gateEventId}}/publish
+Authorization: Bearer {{organizerToken}}
+
+> {% client.test("PUBLISHED", () => client.assert(response.body.status === "PUBLISHED")); %}
+
+### ---------- alice registers ----------
+
+### Log in as alice
+POST {{gateway}}/api/auth/login
+Content-Type: application/json
+
+{ "email": "alice@example.com", "password": "password123" }
+
+> {% client.global.set("userToken", response.body.accessToken); %}
+
+### Register: Lua takes the seat in Redis (stock 2 → 1, alice added to the set), then the database
+### row is written. The id comes from the Redis id generator: a large number (seconds << 32 | counter).
+POST {{gateway}}/api/events/{{gateEventId}}/registrations
+Authorization: Bearer {{userToken}}
+
+> {%
+    client.test("201 with a generated id", () => {
+        client.assert(response.status === 201);
+        client.assert(response.body.id > 4294967296, "id " + response.body.id);
+    });
+%}
+
+### Again: rejected by the Lua script (SISMEMBER), the database is not asked
+POST {{gateway}}/api/events/{{gateEventId}}/registrations
+Authorization: Bearer {{userToken}}
+
+> {%
+    client.test("409 ALREADY_REGISTERED", () => {
+        client.assert(response.status === 409);
+        client.assert(response.body.code === "ALREADY_REGISTERED");
+    });
+%}
+
+### The database agrees: 1 of 2 left
+GET {{gateway}}/api/events/{{gateEventId}}/availability
+
+> {% client.test("1 remaining", () => client.assert(response.body.remaining === 1)); %}
+
+### ---------- The organizer changes capacity: the stock moves with it ----------
+
+### Read the current version
+GET {{gateway}}/api/events/{{gateEventId}}
+Authorization: Bearer {{organizerToken}}
+
+> {% client.global.set("gateVersion", response.body.version); %}
+
+### Capacity 2 → 5: seat:{id}:stock goes 1 → 4 (INCRBY 3 after the commit)
+PUT {{gateway}}/api/events/{{gateEventId}}
+Authorization: Bearer {{organizerToken}}
+Content-Type: application/json
+
+{ "title": "Gate Demo", "description": "Created from seat-gate.http", "city": "Lausanne",
+  "startsAt": "2027-05-01T19:00:00Z", "capacity": 5, "tags": ["demo"], "version": {{gateVersion}} }
+
+> {% client.test("200", () => client.assert(response.status === 200)); %}
+
+###
+GET {{gateway}}/api/events/{{gateEventId}}/availability
+
+> {% client.test("4 remaining", () => client.assert(response.body.remaining === 4)); %}
+
+### ---------- Cancel: the keys are deleted, registration closes ----------
+
+POST {{gateway}}/api/events/{{gateEventId}}/cancel
+Authorization: Bearer {{organizerToken}}
+
+> {% client.test("CANCELLED", () => client.assert(response.body.status === "CANCELLED")); %}
+
+### No keys → the database is asked once → not open
+POST {{gateway}}/api/events/{{gateEventId}}/registrations
+Authorization: Bearer {{userToken}}
+
+> {%
+    client.test("409 REGISTRATION_NOT_OPEN", () => {
+        client.assert(response.status === 409);
+        client.assert(response.body.code === "REGISTRATION_NOT_OPEN");
+    });
+%}
+
+### ---------- Reconciliation ----------
+### Break the gate by hand:  docker compose exec redis redis-cli SET "seat:{ID}:stock" 99   (ID of a published event)
+### The job runs every 30 s: the first run marks it suspect, the second reloads it from the database.
+### Then this counter goes up (and a WARN line is logged). Actuator isn't routed by the gateway: ask the instance.
+GET {{event}}/actuator/metrics/seats.reconciliation.repairs
+
+> {% client.test("metric exists", () => client.assert(response.status === 200)); %}
