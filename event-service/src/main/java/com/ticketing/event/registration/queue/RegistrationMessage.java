@@ -6,7 +6,7 @@ import java.util.Map;
 public record RegistrationMessage(long eventId, long userId) {
 
     /** A message that can never be processed, whatever the retries. Goes straight to dead letters. */
-    public static class InvalidMessageException extends IllegalArgumentException {
+    public static class InvalidMessageException extends com.ticketing.common.messaging.InvalidMessageException {
         public InvalidMessageException(String message, Throwable cause) {
             super(message, cause);
         }

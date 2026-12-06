@@ -18,6 +18,15 @@ spring:
               uri: lb://event-service
               predicates:
                 - Path=/api/events/**,/api/registrations/**
+            # Orders and the payment provider's webhook (authenticated by its signature, not a JWT).
+            - id: ticket-service
+              uri: ${TICKET_SERVICE_URL:http://localhost:8084}
+              predicates:
+                - Path=/api/orders/**,/api/payments/**
+            - id: notification-service
+              uri: ${NOTIFICATION_SERVICE_URL:http://localhost:8085}
+              predicates:
+                - Path=/api/notifications/**
             # Health of each service through the gateway (the frontend shows it).
             - id: user-health
               uri: ${USER_SERVICE_URL:http://localhost:8081}
@@ -29,6 +38,18 @@ spring:
               uri: lb://event-service
               predicates:
                 - Path=/health/event
+              filters:
+                - SetPath=/actuator/health
+            - id: ticket-health
+              uri: ${TICKET_SERVICE_URL:http://localhost:8084}
+              predicates:
+                - Path=/health/ticket
+              filters:
+                - SetPath=/actuator/health
+            - id: notification-health
+              uri: ${NOTIFICATION_SERVICE_URL:http://localhost:8085}
+              predicates:
+                - Path=/health/notification
               filters:
                 - SetPath=/actuator/health
     # No service registry (Eureka, Consul): the instances are a static list. In Docker Compose the

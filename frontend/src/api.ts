@@ -17,6 +17,34 @@ export interface EventSummary {
   tags: string[]
   status: 'DRAFT' | 'PUBLISHED' | 'CANCELLED'
   version: number
+  /** In cents (CHF); 0 = free */
+  priceCents: number
+}
+
+/** "CHF 25.00" from 2500. */
+export function money(cents: number, currency = 'CHF'): string {
+  return `${currency} ${(cents / 100).toFixed(2)}`
+}
+
+/** An order for a paid event (ticket-service). */
+export interface Order {
+  id: number
+  registrationId: number
+  eventId: number
+  eventTitle: string
+  amountCents: number
+  currency: string
+  status: 'PENDING_PAYMENT' | 'CONFIRMED' | 'CANCELLED'
+  cancelReason: string | null
+  expiresAt: string
+}
+
+export interface Notification {
+  id: number
+  kind: string
+  subject: string
+  body: string
+  createdAt: string
 }
 
 /** One page of keyset pagination: pass nextCursor back to get the following page. */
@@ -53,6 +81,9 @@ export interface MyRegistration {
   startsAt: string
   eventStatus: 'DRAFT' | 'PUBLISHED' | 'CANCELLED'
   registeredAt: string
+  /** PENDING_PAYMENT: seat held until the order is paid */
+  status: 'PENDING_PAYMENT' | 'CONFIRMED'
+  priceCents: number
 }
 
 export class ApiError extends Error {
@@ -117,7 +148,7 @@ export const api = {
     if (cursor) q.set('cursor', cursor)
     return send(`/api/events?${q}`).then((r) => parse<EventPage>(r))
   },
-  health: (service: 'user' | 'event') => send(`/health/${service}`).then((r) => parse<{ status: string }>(r)),
+  health: (service: Service) => send(`/health/${service}`).then((r) => parse<{ status: string }>(r)),
 
   async register(email: string, password: string): Promise<void> {
     await parse(await send('/api/auth/register', { method: 'POST', body: JSON.stringify({ email, password }) }))
@@ -136,7 +167,8 @@ export const api = {
 
   me: () => authed<CurrentUser>('/api/users/me'),
 
-  createEvent: (event: { title: string; city: string; startsAt: string; capacity: number; tags: string[] }) =>
+  createEvent: (event: { title: string; city: string; startsAt: string; capacity: number; tags: string[];
+                         priceCents: number }) =>
     authed<EventSummary>('/api/events', { method: 'POST', body: JSON.stringify(event) }),
 
   myEvents: () => authed<EventSummary[]>('/api/events/mine'),
@@ -147,4 +179,11 @@ export const api = {
   registerFor: (eventId: number) =>
     authed<{ status?: string }>(`/api/events/${eventId}/registrations`, { method: 'POST' }),
   myRegistrations: () => authed<MyRegistration[]>('/api/registrations/mine'),
+
+  myOrders: () => authed<Order[]>('/api/orders/mine'),
+  // Development stand-in for a checkout page: ticket-service plays the payment provider.
+  pay: (orderId: number) => authed<{ outcome: string }>(`/api/orders/${orderId}/pay`, { method: 'POST' }),
+  myNotifications: () => authed<Notification[]>('/api/notifications/mine'),
 }
+
+export type Service = 'user' | 'event' | 'ticket' | 'notification'

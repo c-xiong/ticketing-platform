@@ -117,6 +117,11 @@ public class SeatInventoryLoader {
         });
     }
 
+    /** A held seat was given back in the database (unpaid order): give it back in Redis too. */
+    public void releaseAfterCommit(long eventId, long userId) {
+        afterCommit(() -> inventory.release(eventId, userId));
+    }
+
     private void afterCommit(Runnable action) {
         if (!gated) {
             return;

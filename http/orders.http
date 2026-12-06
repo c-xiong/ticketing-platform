@@ -1,0 +1,166 @@
+### Paid events: seat held → order (ticket-service) → signed payment webhook → TicketConfirmed → email.
+### Needs the whole stack: docker compose up -d --build   (or user/event/ticket/notification services
+### from the IDE plus: docker compose up -d postgres create-databases redis kafka)
+### Watch the topics:
+###   docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:9092 \
+###     --topic ticket-events --from-beginning --property print.key=true --property print.headers=true
+### Short payment window for trying expiry: PAYMENT_WINDOW=1m docker compose up -d ticket-service
+
+### ---------- Setup ----------
+
+### Log in as the demo ORGANIZER
+POST {{gateway}}/api/auth/login
+Content-Type: application/json
+
+{ "email": "olivia@example.com", "password": "password123" }
+
+> {% client.global.set("organizerToken", response.body.accessToken); %}
+
+### A paid event: CHF 25.00 = 2500 cents (money is never a float)
+POST {{gateway}}/api/events
+Authorization: Bearer {{organizerToken}}
+Content-Type: application/json
+
+{ "title": "Paid Demo", "description": "Created from orders.http", "city": "Geneva",
+  "startsAt": "2027-06-01T19:00:00Z", "capacity": 2, "tags": ["demo"], "priceCents": 2500 }
+
+> {%
+    client.test("201 with the price", () => {
+        client.assert(response.status === 201);
+        client.assert(response.body.priceCents === 2500);
+    });
+    client.global.set("paidEventId", response.body.id);
+%}
+
+### Publish
+POST {{gateway}}/api/events/{{paidEventId}}/publish
+Authorization: Bearer {{organizerToken}}
+
+### Log in as alice
+POST {{gateway}}/api/auth/login
+Content-Type: application/json
+
+{ "email": "alice@example.com", "password": "password123" }
+
+> {% client.global.set("userToken", response.body.accessToken); %}
+
+### ---------- Hold a seat ----------
+
+### 201 with status PENDING_PAYMENT: the seat is taken, and RegistrationHeld went into the outbox
+### in the same transaction (event-service). The relay publishes it to registration-events.
+POST {{gateway}}/api/events/{{paidEventId}}/registrations
+Authorization: Bearer {{userToken}}
+
+> {%
+    client.test("seat held, waiting for payment", () => {
+        client.assert(response.status === 201, "status " + response.status);
+        client.assert(response.body.status === "PENDING_PAYMENT");
+    });
+    client.global.set("registrationId", response.body.id);
+%}
+
+### ticket-service opened the order from the message (run again if it isn't there yet: it's asynchronous)
+GET {{gateway}}/api/orders/mine
+Authorization: Bearer {{userToken}}
+
+> {%
+    const order = response.body.find(o => o.registrationId === client.global.get("registrationId"));
+    client.test("one PENDING_PAYMENT order, 10 minutes to pay", () => {
+        client.assert(order, "no order yet; run this request again");
+        client.assert(order.status === "PENDING_PAYMENT");
+        client.assert(order.amountCents === 2500);
+    });
+    client.global.set("orderId", order.id);
+%}
+
+### ---------- The provider's webhook ----------
+
+### Signed like the provider signs it: HMAC-SHA256 over the exact body with the shared secret.
+### The Idempotency-Key identifies this notification; retries of it send the same key.
+< {%
+    const body = JSON.stringify({ orderId: client.global.get("orderId"), paymentId: "pay_demo_" + Date.now(),
+        amountCents: 2500, currency: "CHF", status: "SUCCEEDED" });
+    const signature = crypto.hmac.sha256().withTextSecret("dev-only-webhook-secret-change-me")
+        .updateWithText(body).digest().toHex();
+    client.global.set("webhookBody", body);
+    client.global.set("webhookSignature", "sha256=" + signature);
+    client.global.set("idempotencyKey", "evt_" + Date.now());
+%}
+POST {{gateway}}/api/payments/webhook
+Content-Type: application/json
+X-Signature: {{webhookSignature}}
+Idempotency-Key: {{idempotencyKey}}
+
+{{webhookBody}}
+
+> {%
+    client.test("confirmed", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        client.assert(response.body.outcome === "CONFIRMED", response.body.outcome);
+        client.assert(response.body.replayed === false);
+    });
+%}
+
+### The provider retries (it didn't see our 200): same key → same answer, nothing happens twice
+POST {{gateway}}/api/payments/webhook
+Content-Type: application/json
+X-Signature: {{webhookSignature}}
+Idempotency-Key: {{idempotencyKey}}
+
+{{webhookBody}}
+
+> {%
+    client.test("replayed, not processed again", () => {
+        client.assert(response.body.outcome === "CONFIRMED");
+        client.assert(response.body.replayed === true);
+    });
+%}
+
+### A body someone changed after signing: 401
+POST {{gateway}}/api/payments/webhook
+Content-Type: application/json
+X-Signature: {{webhookSignature}}
+Idempotency-Key: forged-1
+
+{"orderId": {{orderId}}, "paymentId": "pay_forged", "amountCents": 1, "currency": "CHF", "status": "SUCCEEDED"}
+
+> {% client.test("401", () => client.assert(response.status === 401)); %}
+
+### A second payment for the paid order (another key): refunded, the ticket stays as it is
+< {%
+    const body = JSON.stringify({ orderId: client.global.get("orderId"), paymentId: "pay_twice_" + Date.now(),
+        amountCents: 2500, currency: "CHF", status: "SUCCEEDED" });
+    client.global.set("secondBody", body);
+    client.global.set("secondSignature", "sha256=" + crypto.hmac.sha256()
+        .withTextSecret("dev-only-webhook-secret-change-me").updateWithText(body).digest().toHex());
+%}
+POST {{gateway}}/api/payments/webhook
+Content-Type: application/json
+X-Signature: {{secondSignature}}
+Idempotency-Key: second-{{$random.uuid}}
+
+{{secondBody}}
+
+> {% client.test("REFUNDED_ALREADY_PAID", () => client.assert(response.body.outcome === "REFUNDED_ALREADY_PAID")); %}
+
+### ---------- The other services caught up ----------
+
+### event-service read TicketConfirmed: the registration is CONFIRMED (asynchronous: retry if not yet)
+GET {{gateway}}/api/registrations/mine
+Authorization: Bearer {{userToken}}
+
+> {%
+    const r = response.body.find(x => x.id === client.global.get("registrationId"));
+    client.test("registration confirmed", () => client.assert(r && r.status === "CONFIRMED", r && r.status));
+%}
+
+### notification-service read it too: the "email" (also in its log: docker compose logs notification-service)
+GET {{gateway}}/api/notifications/mine
+Authorization: Bearer {{userToken}}
+
+### ---------- Expiry ----------
+### With PAYMENT_WINDOW=1m: register for the event again as another user, don't pay, wait a minute.
+### The scan cancels the order (OrderCancelled), event-service gives the seat back, and a payment
+### arriving after that is answered REFUNDED_ORDER_EXPIRED. The simulator below pays one of your orders:
+# POST {{gateway}}/api/orders/{{orderId}}/pay
+# Authorization: Bearer {{userToken}}

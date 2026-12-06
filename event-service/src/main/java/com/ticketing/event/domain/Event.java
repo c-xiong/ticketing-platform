@@ -50,6 +50,10 @@ public class Event {
     @Column(nullable = false)
     private int capacity;
 
+    /** In cents (money is never a float). 0 = free: registering confirms at once. */
+    @Column(name = "price_cents", nullable = false)
+    private long priceCents;
+
     /** PostgreSQL text[]; searched with the GIN index ix_events_tags. */
     @JdbcTypeCode(SqlTypes.ARRAY)
     @Column(nullable = false, columnDefinition = "text[]")
@@ -115,6 +119,20 @@ public class Event {
         }
     }
 
+    /**
+     * The price is fixed once the event is published: people may already hold seats at that price,
+     * and orders keep the amount they were created with anyway.
+     */
+    public void setPriceCents(long priceCents) {
+        if (priceCents < 0) {
+            throw new IllegalArgumentException("price must not be negative");
+        }
+        if (status != EventStatus.DRAFT && priceCents != this.priceCents) {
+            throw new ConflictException("The price cannot change after the event is published");
+        }
+        this.priceCents = priceCents;
+    }
+
     public boolean isOwnedBy(long userId) {
         return ownerId == userId;
     }
@@ -143,6 +161,8 @@ public class Event {
     public String getCity() { return city; }
     public Instant getStartsAt() { return startsAt; }
     public int getCapacity() { return capacity; }
+    public long getPriceCents() { return priceCents; }
+    public boolean isPaid() { return priceCents > 0; }
     public List<String> getTags() { return List.of(tags); }
     public EventStatus getStatus() { return status; }
     public long getVersion() { return version; }

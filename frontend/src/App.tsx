@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { api, ApiError, refresh, type CurrentUser, type EventFilters, type EventSummary, type MyRegistration } from './api'
+import { api, ApiError, money, refresh, type CurrentUser, type EventFilters, type EventSummary, type MyRegistration,
+  type Notification, type Order, type Service } from './api'
 import AuthPanel from './AuthPanel'
 import CreateEventForm from './CreateEventForm'
 import MyEvents from './MyEvents'
@@ -16,7 +17,7 @@ const registerMessages: Record<string, string> = {
   BUSY: 'Very busy right now, please try again',
 }
 
-function useHealth(service: 'user' | 'event'): Health {
+function useHealth(service: Service): Health {
   const [status, setStatus] = useState<Health>('...')
   useEffect(() => {
     api.health(service)
@@ -29,6 +30,10 @@ function useHealth(service: 'user' | 'event'): Health {
 export default function App() {
   const userHealth = useHealth('user')
   const eventHealth = useHealth('event')
+  const ticketHealth = useHealth('ticket')
+  const notificationHealth = useHealth('notification')
+  const [orders, setOrders] = useState<Order[]>([])
+  const [notifications, setNotifications] = useState<Notification[]>([])
   const [user, setUser] = useState<CurrentUser | null>(null)
   const [events, setEvents] = useState<EventSummary[]>([])
   const [nextCursor, setNextCursor] = useState<string | null>(null)
@@ -65,9 +70,25 @@ export default function App() {
     loadEvents({})
   }, [loadUser, loadEvents])
 
+  /** Registrations (event-service), orders (ticket-service) and notifications: each is eventually
+   *  consistent with the others, so they are simply reloaded together. */
   const loadRegistrations = useCallback(() => {
     api.myRegistrations().then(setRegistrations).catch(() => setRegistrations([]))
+    api.myOrders().then(setOrders).catch(() => setOrders([]))
+    api.myNotifications().then(setNotifications).catch(() => setNotifications([]))
   }, [])
+
+  async function pay(orderId: number) {
+    try {
+      const result = await api.pay(orderId)
+      setError(result.outcome === 'CONFIRMED' ? null : `Payment: ${result.outcome}`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+    // The registration turns CONFIRMED once event-service has read TicketConfirmed from Kafka.
+    loadRegistrations()
+    setTimeout(loadRegistrations, 1500)
+  }
 
   // MyEvents is only rendered for organizers, so there is nothing to clear when someone else logs in.
   useEffect(() => {
@@ -88,6 +109,11 @@ export default function App() {
       if (result?.status === 'PENDING') {
         // Seat held in Redis; a consumer writes the registration in the background.
         setRegisterStatus((s) => ({ ...s, [eventId]: 'Seat reserved ✓ (confirming…)' }))
+        setTimeout(loadRegistrations, 1500)
+      } else if (result?.status === 'PENDING_PAYMENT') {
+        // Paid event: the seat is held; ticket-service opens the order from a Kafka message.
+        setRegisterStatus((s) => ({ ...s, [eventId]: 'Seat held ✓ — pay under My registrations' }))
+        loadRegistrations()
         setTimeout(loadRegistrations, 1500)
       } else {
         setRegisterStatus((s) => ({ ...s, [eventId]: 'Registered ✓' }))
@@ -117,6 +143,8 @@ export default function App() {
         <ul className="health">
           <li data-status={userHealth}>user-service: {userHealth}</li>
           <li data-status={eventHealth}>event-service: {eventHealth}</li>
+          <li data-status={ticketHealth}>ticket-service: {ticketHealth}</li>
+          <li data-status={notificationHealth}>notification-service: {notificationHealth}</li>
         </ul>
       </header>
 
@@ -124,7 +152,17 @@ export default function App() {
 
       {user && <CreateEventForm onCreated={afterChange} />}
       {user?.role === 'ORGANIZER' && <MyEvents events={mine} onChange={afterChange} />}
-      {user && <MyRegistrations registrations={registrations} />}
+      {user && <MyRegistrations registrations={registrations} orders={orders} onPay={pay} />}
+      {user && notifications.length > 0 && (
+        <section>
+          <h2>Notifications</h2>
+          <ul className="events">
+            {notifications.map((n) => (
+              <li key={n.id}><strong>{n.subject}</strong><span>{n.body}</span></li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <section>
         <h2>Upcoming events</h2>
@@ -139,7 +177,8 @@ export default function App() {
           {events.map((e) => (
             <li key={e.id}>
               <strong>{e.title}</strong>
-              <span>{e.city} · {new Date(e.startsAt).toLocaleString()} · capacity {e.capacity}</span>
+              <span>{e.city} · {new Date(e.startsAt).toLocaleString()} · capacity {e.capacity}
+                {' · '}{e.priceCents > 0 ? money(e.priceCents) : 'free'}</span>
               {e.tags.length > 0 && <span className="tags">{e.tags.map((t) => `#${t}`).join(' ')}</span>}
               {user && (
                 <span>

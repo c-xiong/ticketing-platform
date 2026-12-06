@@ -22,6 +22,8 @@
         <module>common</module>
         <module>user-service</module>
         <module>event-service</module>
+        <module>ticket-service</module>
+        <module>notification-service</module>
         <module>api-gateway</module>
     </modules>
 

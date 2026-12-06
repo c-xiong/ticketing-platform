@@ -19,10 +19,12 @@ public record EventResponse(
         @Schema(description = "Maximum number of attendees", example = "100") int capacity,
         @Schema(example = "[\"tech\", \"java\"]") List<String> tags,
         @Schema(allowableValues = {"DRAFT", "PUBLISHED", "CANCELLED"}) String status,
-        @Schema(description = "Send this back when updating (optimistic locking)", example = "0") long version) {
+        @Schema(description = "Send this back when updating (optimistic locking)", example = "0") long version,
+        @Schema(description = "Price in cents (CHF); 0 = free", example = "2500") long priceCents) {
 
     public static EventResponse from(Event e) {
         return new EventResponse(e.getId(), e.getOwnerId(), e.getTitle(), e.getDescription(), e.getCity(),
-                e.getStartsAt(), e.getCapacity(), e.getTags(), e.getStatus().name(), e.getVersion());
+                e.getStartsAt(), e.getCapacity(), e.getTags(), e.getStatus().name(), e.getVersion(),
+                e.getPriceCents());
     }
 }

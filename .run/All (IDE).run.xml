@@ -2,6 +2,8 @@
   <configuration default="false" name="All (IDE)" type="CompoundRunConfigurationType">
     <toRun name="UserService (dev)" type="Application" />
     <toRun name="EventService (dev)" type="Application" />
+    <toRun name="TicketService" type="Application" />
+    <toRun name="NotificationService" type="Application" />
     <toRun name="ApiGateway" type="Application" />
     <toRun name="Frontend (vite dev)" type="js.build_tools.npm" />
     <method v="2" />

@@ -23,7 +23,7 @@ import com.ticketing.event.api.EventResponse;
 public class EventSearchRepository {
 
     private static final String SELECT = """
-            SELECT id, owner_id, title, description, city, starts_at, capacity, tags, status, version
+            SELECT id, owner_id, title, description, city, starts_at, capacity, tags, status, version, price_cents
               FROM events
              WHERE status = 'PUBLISHED'
                AND starts_at >= :from
@@ -81,7 +81,7 @@ public class EventSearchRepository {
                 rs.getInt("capacity"),
                 new ArrayList<>(List.of(tags)),
                 rs.getString("status"),
-                rs.getLong("version"));
+                rs.getLong("version"), rs.getLong("price_cents"));
     }
 
     /** The PostgreSQL driver binds OffsetDateTime to timestamptz. */

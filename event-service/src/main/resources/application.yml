@@ -24,14 +24,27 @@ spring:
       port: ${REDIS_PORT:6379}
       timeout: 500ms          # fail fast: if Redis is slow, reads fall back to the database
   kafka:
-    # Used only by the kafka registration strategy (and nothing connects otherwise).
+    # Paid registrations (outbox → registration-events, ticket-events → seat release) and the
+    # kafka registration strategy.
     bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
     producer:
-      acks: all               # the relay acknowledges a stream entry only after all in-sync replicas have it
+      acks: all               # a message counts as sent only once all in-sync replicas have it
+      properties:
+        # Fail a send within seconds when the broker is down, instead of blocking the relay for a
+        # minute: the message stays in the outbox (or the stream) and is retried next round.
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
     consumer:
       auto-offset-reset: earliest
+      properties:
+        allow.auto.create.topics: false   # topics are declared with their partition count, never auto-created
 
 app:
+  outbox:
+    enabled: true             # common's Outbox + OutboxRelay; table created by V7
+  ticket-events:
+    enabled: ${TICKET_EVENTS_ENABLED:true}   # consume order outcomes from ticket-service
   security:
     jwt:
       issuer: ticketing-user-service

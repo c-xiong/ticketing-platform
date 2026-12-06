@@ -120,6 +120,7 @@ public class EventService {
     public Event create(long ownerId, CreateEventRequest req) {
         Event event = events.save(new Event(ownerId, req.title(), req.description(), req.city(),
                 req.startsAt(), req.capacity(), req.tags()));
+        event.setPriceCents(req.priceOrFree());
         seats.create(event.getId(), event.getCapacity());   // same transaction: both rows or neither
         // An earlier GET of this id may have cached "missing"; drop it so the owner sees the draft.
         detailCache.evictAfterCommit(event.getId());
@@ -142,6 +143,9 @@ public class EventService {
         }
         int capacityChange = req.capacity() - event.getCapacity();
         event.updateDetails(req.title(), req.description(), req.city(), req.startsAt(), req.capacity(), req.tags());
+        if (req.priceCents() != null) {
+            event.setPriceCents(req.priceCents());
+        }
         // Move the free-seat counter by the same amount; refuse to go below the seats already taken.
         if (capacityChange != 0 && !seats.adjustRemaining(id, capacityChange)) {
             throw new ConflictException("Capacity cannot be lower than the number of people already registered");

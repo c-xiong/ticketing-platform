@@ -111,7 +111,7 @@ class EventCacheIT {
     void whenAHotKeyIsMissingOnlyOneOf50ConcurrentRequestsLoadsTheDatabase() throws Exception {
         long id = 800_000_000L + (System.nanoTime() % 1_000_000);
         AtomicInteger loads = new AtomicInteger();
-        EventResponse event = new EventResponse(id, 1, "Hot", "", "Zurich", Instant.now(), 10, List.of(), "PUBLISHED", 0);
+        EventResponse event = new EventResponse(id, 1, "Hot", "", "Zurich", Instant.now(), 10, List.of(), "PUBLISHED", 0, 0);
 
         List<Lookup> results = concurrently(50, () -> detailCache.get(id, () -> {
             loads.incrementAndGet();
@@ -127,7 +127,7 @@ class EventCacheIT {
     void expiredHomepageIsServedStaleWhileExactlyOneBackgroundRebuildRuns() throws Exception {
         EventPage old = new EventPage(List.of(), null);
         EventPage rebuilt = new EventPage(List.of(new EventResponse(1L, 1, "New", "", "Zurich", Instant.now(), 1,
-                List.of(), "PUBLISHED", 0)), null);
+                List.of(), "PUBLISHED", 0, 0)), null);
         // A homepage entry whose logical expiry is in the past.
         redis.opsForValue().set("event:homepage",
                 json.writeValueAsString(Map.of("freshUntil", Instant.now().minusSeconds(5).toString(), "page", old)));

@@ -1,0 +1,52 @@
+server:
+  port: 8084
+
+spring:
+  application:
+    name: ticket-service
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/tickets_db}
+    username: ${DB_USER:app}
+    password: ${DB_PASSWORD:app}
+    hikari:
+      maximum-pool-size: 10
+  flyway:
+    locations: classpath:db/migration
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
+    producer:
+      acks: all               # a message counts as sent only once all in-sync replicas have it
+      properties:
+        # Fail fast while the broker is down: the row stays in the outbox and is retried next round.
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
+    consumer:
+      auto-offset-reset: earliest
+      properties:
+        allow.auto.create.topics: false   # topics are declared with their partition count, never auto-created
+
+app:
+  security:
+    jwt:
+      issuer: ticketing-user-service
+      audience: ticketing-api
+      jwk-set-uri: ${JWK_SET_URI:http://localhost:8081/.well-known/jwks.json}
+  outbox:
+    enabled: true
+  orders:
+    payment-window: ${PAYMENT_WINDOW:10m}
+    expiry-interval: 5s
+  payments:
+    # Development value. In production it comes from a secret store, never from the repository.
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:dev-only-webhook-secret-change-me}
+    simulator-enabled: ${PAYMENT_SIMULATOR_ENABLED:true}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: always

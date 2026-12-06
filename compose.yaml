@@ -1,5 +1,5 @@
 # Whole stack:           docker compose up -d --build     -> http://localhost:3000
-# Only infrastructure:    docker compose up -d postgres redis   (run the services from the IDE)
+# Only infrastructure:    docker compose up -d postgres create-databases redis kafka   (services from the IDE)
 # Stop:                  docker compose down              (add -v to wipe data)
 services:
   postgres:
@@ -20,6 +20,19 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # One-shot: creates any missing service database (the init script above only runs on an empty volume).
+  create-databases:
+    image: postgres:18-alpine
+    environment:
+      PGPASSWORD: app
+    command: ["psql", "-h", "postgres", "-U", "app", "-d", "postgres", "-v", "ON_ERROR_STOP=1",
+              "-f", "/init/01-create-databases.sql"]
+    volumes:
+      - ./docker/postgres/init:/init:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   redis:
     image: redis:8-alpine              # same tag as the Testcontainers image
@@ -125,6 +138,57 @@ services:
       event-service-1:                                   # let instance 1 run the migrations first
         condition: service_healthy
 
+  # Orders for paid events: payment window, webhook, expiry; outbox → Kafka ticket-events.
+  ticket-service:
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args:
+        SERVICE: ticket-service
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/tickets_db
+      JWK_SET_URI: http://user-service:8081/.well-known/jwks.json
+      KAFKA_BOOTSTRAP: kafka:9092
+      PAYMENT_WINDOW: ${PAYMENT_WINDOW:-10m}
+    ports:
+      - "8084:8084"
+    depends_on:
+      create-databases:
+        condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
+      user-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8084/actuator/health/readiness || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # Consumes ticket-events and "sends" emails (logs them); users read them at /api/notifications/mine.
+  notification-service:
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args:
+        SERVICE: notification-service
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/notifications_db
+      JWK_SET_URI: http://user-service:8081/.well-known/jwks.json
+      KAFKA_BOOTSTRAP: kafka:9092
+    ports:
+      - "8085:8085"
+    depends_on:
+      create-databases:
+        condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8085/actuator/health/readiness || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
   # The single entry point: routes by path, load-balances over the event-service instances.
   api-gateway:
     build:
@@ -136,12 +200,18 @@ services:
       USER_SERVICE_URL: http://user-service:8081
       EVENT_SERVICE_1_URL: http://event-service-1:8082
       EVENT_SERVICE_2_URL: http://event-service-2:8082
+      TICKET_SERVICE_URL: http://ticket-service:8084
+      NOTIFICATION_SERVICE_URL: http://notification-service:8085
     ports:
       - "8080:8080"
     depends_on:
       user-service:
         condition: service_healthy
       event-service-1:
+        condition: service_healthy
+      ticket-service:
+        condition: service_healthy
+      notification-service:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health || exit 1"]

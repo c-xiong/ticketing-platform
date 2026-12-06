@@ -13,20 +13,26 @@ Browser ──▶ nginx (:3000, Docker) or Vite (:5173, dev)
           api-gateway (:8080)  routes by path; round-robin over healthy instances
               ├── /api/auth, /api/users, /.well-known ──▶ user-service (:8081) ──▶ users_db, Redis (refresh sessions)
               │                                            signs access tokens (RS256), publishes JWKS
-              └── /api/events, /api/registrations   ──▶ event-service ×2 (:8082, :8083)
-                                                         ├─▶ events_db (source of truth)
-                                                         ├─▶ Redis: read cache, seat gate, registration stream, job locks
-                                                         └─▶ Kafka: registration-requests (kafka strategy)
+              ├── /api/events, /api/registrations   ──▶ event-service ×2 (:8082, :8083)
+              │                                          ├─▶ events_db (source of truth) + outbox
+              │                                          └─▶ Redis: read cache, seat gate, registration stream, job locks
+              ├── /api/orders, /api/payments        ──▶ ticket-service (:8084) ──▶ tickets_db: orders, payments, outbox
+              └── /api/notifications                ──▶ notification-service (:8085) ──▶ notifications_db
+
+Kafka (KRaft):  event-service ──registration-events──▶ ticket-service ──ticket-events──▶ event-service
+                                                                                    └──▶ notification-service
 ```
 
-event-service verifies tokens locally with user-service's cached public key. Every response carries `X-Served-By` with the instance that handled it.
+Services verify tokens locally with user-service's cached public key. Every event-service response carries `X-Served-By` with the instance that handled it.
 
 | Module | Purpose |
 |---|---|
-| `common` | Shared conventions registered via Spring Boot auto-configuration: RFC 9457 `ProblemDetail` errors (including 401/403), JWT validation rules, `X-Served-By` |
+| `common` | Shared conventions registered via Spring Boot auto-configuration: RFC 9457 `ProblemDetail` errors (including 401/403), JWT validation rules, `X-Served-By`, the transactional outbox and its Kafka relay, dead-letter error handling, the event contracts |
 | `api-gateway` | Spring Cloud Gateway: single entry point, path routing, load balancing with health checks |
 | `user-service` | Registration, login, token issuing (RS256 + JWKS), rotating refresh tokens |
 | `event-service` | Event lifecycle (draft → published → cancelled), ownership, optimistic locking, keyset-paginated search, cached reads, registration with limited seats, scheduled jobs under a distributed lock |
+| `ticket-service` | Orders for paid events: state machine, payment window, HMAC-signed idempotent payment webhook, expiry scan, refunds |
+| `notification-service` | Consumes order outcomes and sends (simulated) emails, once per message |
 | `frontend` | React client |
 
 Design decisions are recorded in [`docs/decisions/`](docs/decisions/). Performance results, with machine and test parameters, are in [`docs/benchmarks.md`](docs/benchmarks.md).
@@ -45,22 +51,26 @@ nginx serves the built frontend on port 3000 and proxies `/api/*` to the gateway
 ### Option B: services from the IDE, for development (JDK 21+, Node 22+)
 
 ```bash
-docker compose up -d postgres redis   # only the infrastructure
+docker compose up -d postgres create-databases redis kafka   # only the infrastructure
 ```
 
-In IntelliJ IDEA, open the repository root and run the shared configuration **All (IDE)** from `.run/`. It starts `UserService (dev)`, `EventService (dev)`, `ApiGateway` and `Frontend (vite dev)`. The app is then on http://localhost:5173. `EventService #2 (dev, :8083)` adds a second instance; the gateway uses whichever instances are healthy. Without the IDE:
+In IntelliJ IDEA, open the repository root and run the shared configuration **All (IDE)** from `.run/`. It starts `UserService (dev)`, `EventService (dev)`, `TicketService`, `NotificationService`, `ApiGateway` and `Frontend (vite dev)`. The app is then on http://localhost:5173. `EventService #2 (dev, :8083)` adds a second instance; the gateway uses whichever instances are healthy. Without the IDE:
 
 ```bash
 ./mvnw install -DskipTests                 # builds common into the local repo once
 ./mvnw -pl user-service spring-boot:run -Dspring-boot.run.profiles=dev
 ./mvnw -pl event-service spring-boot:run -Dspring-boot.run.profiles=dev   # dev = demo data
+./mvnw -pl ticket-service spring-boot:run
+./mvnw -pl notification-service spring-boot:run
 ./mvnw -pl api-gateway spring-boot:run
 cd frontend && npm install && npm run dev
 ```
 
-Options A and B use the same ports (8080–8083), so stop one before starting the other.
+Options A and B use the same ports (8080–8085), so stop one before starting the other.
 
-Health checks through the gateway: `http://localhost:8080/health/user`, `http://localhost:8080/health/event`.
+Health checks through the gateway: `http://localhost:8080/health/{user,event,ticket,notification}`.
+
+`create-databases` adds any missing service database on every start (PostgreSQL's init scripts only run on an empty volume), so an existing volume picks up new services without `down -v`.
 
 ## API documentation
 
@@ -70,6 +80,8 @@ Each service publishes an OpenAPI 3 spec generated from its controllers:
 |---|---|---|
 | user-service | http://localhost:8081/swagger-ui.html | `/v3/api-docs` |
 | event-service | http://localhost:8082/swagger-ui.html | `/v3/api-docs` |
+| ticket-service | http://localhost:8084/swagger-ui.html | `/v3/api-docs` |
+| notification-service | http://localhost:8085/swagger-ui.html | `/v3/api-docs` |
 
 [`http/`](http/) holds runnable request files for the IntelliJ IDEA HTTP Client. Select the `local` environment and run them in order: they chain values (for example, an id from a list response) and assert on status codes and bodies.
 
@@ -79,7 +91,7 @@ Each service publishes an OpenAPI 3 spec generated from its controllers:
 ./mvnw verify
 ```
 
-Integration tests (`*IT`) start a real PostgreSQL and Redis in Docker through Testcontainers. CI runs the same command on every push to `main` and on every pull request.
+Integration tests (`*IT`) start a real PostgreSQL, Redis and Kafka in Docker through Testcontainers. CI runs the same command on every push to `main` and on every pull request.
 
 ## Authentication
 
@@ -94,6 +106,27 @@ Integration tests (`*IT`) start a real PostgreSQL and Redis in Docker through Te
 - **Lifecycle:** `DRAFT → PUBLISHED → CANCELLED`; only drafts can be deleted. Only the organizer who created an event can change it, and other users' drafts are invisible (404).
 - **Search:** `GET /api/events?city=&tag=&from=&to=&size=&cursor=` returns `{ items, nextCursor }`. Keyset pagination on `(starts_at, id)`, backed by partial composite B-tree indexes and a GIN index on tags. On 100,000 rows, first pages take under 0.1 ms, and depth does not affect page time (see [benchmarks](docs/benchmarks.md)).
 - **Concurrent edits:** updates send the `version` they were based on; a stale or concurrent edit gets `409` instead of silently overwriting (optimistic locking with `@Version`).
+
+## Paid events: orders, payments, outbox
+
+An event can have a price (`priceCents`; fixed once published). Buying a seat is a saga across three services, coordinated only by Kafka events ([ADR 0009](docs/decisions/0009-orders-payments-and-the-outbox.md)):
+
+1. **Seat held.** Registering for a paid event takes the seat as usual and stores the registration as `PENDING_PAYMENT`. `RegistrationHeld` is written to event-service's outbox in the same transaction.
+2. **Order.** ticket-service opens a `PENDING_PAYMENT` order (one per registration, however often the message arrives), payable for 10 minutes from when the seat was taken.
+3. **Payment.** The provider calls `POST /api/payments/webhook`. The body is HMAC-SHA256 signed and verified on the raw bytes in constant time; each `Idempotency-Key` takes effect once, even when retries race. The order row is locked, then:
+   - paid in time → `CONFIRMED` + `TicketConfirmed`;
+   - paid after the deadline, a second time, or with the wrong amount → refunded (`PaymentRefunded`).
+   
+   A late payment is never honoured: the seat may already be someone else's.
+4. **Expiry.** A scan cancels overdue orders every 5 s (`FOR UPDATE SKIP LOCKED`, safe on several instances) and writes `OrderCancelled`. event-service then deletes the held registration and returns the seat to the database and the Redis gate. That is the compensating step.
+5. **Notification.** notification-service consumes `ticket-events` in its own consumer group and sends each email once per message id. Purchases don't depend on it being up.
+
+**Transactional outbox:** no service publishes to Kafka from a request or transaction. Messages are rows written with the business change; a relay (`common`) publishes them with `acks=all` and marks them only after the broker confirms. Tests show that:
+- a confirmation made while Kafka is paused is published once Kafka is back;
+- duplicate deliveries have no effect at any step;
+- an unreadable message goes to `<topic>.DLT` without blocking the next one.
+
+`POST /api/orders/{id}/pay` simulates the provider during development; [`http/orders.http`](http/orders.http) walks through the whole flow.
 
 ## Asynchronous registration (Redis Stream, Kafka)
 

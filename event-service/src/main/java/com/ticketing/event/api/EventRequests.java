@@ -25,7 +25,13 @@ public final class EventRequests {
             @Schema(example = "2027-03-01T18:00:00Z") @NotNull @Future Instant startsAt,
             @Schema(example = "80") @Min(1) @Max(100_000) int capacity,
             @Schema(example = "[\"tech\", \"spring\"]")
-            @Size(max = 10) List<@Pattern(regexp = "[A-Za-z0-9-]{1,30}") String> tags) {
+            @Size(max = 10) List<@Pattern(regexp = "[A-Za-z0-9-]{1,30}") String> tags,
+            @Schema(description = "Price in cents (CHF); omit or 0 for a free event", example = "2500")
+            @Min(0) @Max(1_000_000) Long priceCents) {
+
+        public long priceOrFree() {
+            return priceCents == null ? 0 : priceCents;
+        }
     }
 
     /** Full replacement of the editable fields, plus the version the client based its edit on. */
@@ -38,6 +44,8 @@ public final class EventRequests {
             @Size(max = 10) List<@Pattern(regexp = "[A-Za-z0-9-]{1,30}") String> tags,
             @Schema(description = "The version from the GET you edited; a mismatch means someone else saved first (409)",
                     example = "0")
-            @NotNull Long version) {
+            @NotNull Long version,
+            @Schema(description = "Price in cents; omit to keep it. Cannot change once published.", example = "2500")
+            @Min(0) @Max(1_000_000) Long priceCents) {
     }
 }
