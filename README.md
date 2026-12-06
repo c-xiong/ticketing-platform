@@ -107,6 +107,20 @@ Integration tests (`*IT`) start a real PostgreSQL, Redis and Kafka in Docker thr
 - **Search:** `GET /api/events?city=&tag=&from=&to=&size=&cursor=` returns `{ items, nextCursor }`. Keyset pagination on `(starts_at, id)`, backed by partial composite B-tree indexes and a GIN index on tags. On 100,000 rows, first pages take under 0.1 ms, and depth does not affect page time (see [benchmarks](docs/benchmarks.md)).
 - **Concurrent edits:** updates send the `version` they were based on; a stale or concurrent edit gets `409` instead of silently overwriting (optimistic locking with `@Version`).
 
+## Protection at the gateway: rate limits, time limits, circuit breakers
+
+All of this happens at the API gateway, before a request reaches a service ([ADR 0011](docs/decisions/0011-rate-limiting-and-circuit-breaking.md)).
+
+- **Rate limits.** There is a token bucket in Redis per user, taken only from a token whose signature the gateway has verified, or else per client address. The defaults are 20 requests/s with bursts of 40, registration 2/s (burst 5), and login 1/s per address (burst 10). Over the limit, the client gets `429` immediately with `X-RateLimit-*` headers. All gateway instances share the buckets. If Redis is down, requests are let through.
+- **Time limit and circuit breaker per service** (Resilience4j). A call slower than 5 s is cut off. When half of a service's recent calls fail, its circuit opens for 10 s, and clients get an immediate `503` problem+json with `Retry-After` instead of waiting on a failing service.
+- **Retry:** only `GET`s are retried, at most twice, with exponential backoff, inside the breaker. Writes are never retried by the gateway.
+
+- **Bulkhead:** at most 200 calls in flight per service. Calls over that get a fast 503 without counting against the service's circuit.
+
+In a k6 spike test, 10 clients added 15× the normal load for 20 s. With the limits on, **99.3 %** of the other clients' requests succeeded during the spike; with them off, **43 %** ([benchmarks](docs/benchmarks.md)). The first run of this test also found a cascade: Spring Cloud's implicit 25-call bulkhead counted its rejections as circuit-breaker failures, so the circuit opened for everyone. That is now fixed and covered by a test.
+
+Breaker state is at `/actuator/circuitbreakers`. [`http/protection.http`](http/protection.http) shows each behaviour, and `scripts/bench/spike.sh` runs the spike test.
+
 ## Trending events and unique visitors
 
 Every read of a published event's page is counted in Redis, in one pipelined round trip that never fails the read ([ADR 0010](docs/decisions/0010-view-statistics-in-redis.md)):

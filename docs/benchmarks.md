@@ -229,3 +229,41 @@ Read controls: redis 1091 ms burst / p95 766 ms; redis-stream 1019 ms / p95 485 
 - **The error stays within the documented standard error** (0.81 %): −0.57 % at a million. That is fine for "how many people looked at this event", not for anything that must be exact; and a HyperLogLog cannot say *whether* a given visitor came, or list them.
 - **Per event and day:** the service keeps one HyperLogLog per event per UTC day for 7 days (+1 day of TTL slack). A popular event costs at most about 8 × 14 KB ≈ 115 KB; a set of a million visitors per day would be over 30 MB per day.
 - **The trending buckets are cheap at this project's scale:** one member per *event* viewed in that hour, not per view. Even 100,000 distinct events in an hour would be about 1.8 MB, and 25 hourly buckets are kept.
+
+## 2026-12-06 — Spike through the gateway: rate limits on and off
+
+**Question:** when a few clients flood the API, do the gateway's rate limits keep the system usable for everyone else?
+
+**Setup:** event-service and api-gateway as jars on the host (Java 22.0.2 runtime), PostgreSQL 18, Redis 8.12 and Kafka in Docker, k6 2.4.0 in Docker; all on the machine above, so load generator and system share its 8 cores. 1,000 published events; every request is `GET /api/events/{random id}` through the gateway (a cached read in event-service). Open model (`constant-arrival-rate`):
+
+- **normal**: 200 req/s for 60 s from 200 client addresses (about 1 req/s each);
+- **abusive**: from second 20 to 40, another 3,000 req/s from 10 addresses (about 300 req/s each).
+
+Clients are told apart by `X-Real-IP`, as nginx sets it. "Limits on" = the defaults (20 req/s, burst 40 per client); "limits off" = rate and burst 1,000,000 (the limiter still runs, never refuses). Each setting: one unreported warm-up pass, then one measured pass. Script: `scripts/bench/spike.sh`. One run per setting.
+
+**Limits on**
+
+| Clients | Phase | 200 | 429 | 503 | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| normal | calm (40 s) | 8,001 | 0 | 0 | 3.2 | 7.7 | 84.4 | 577 |
+| normal | spike (20 s) | 3,971 | 0 | 29 | 2.3 | 368.1 | 680.5 | 1,032 |
+| abusive | spike | 4,298 | 55,360 | 102 | 0.6 | 156.9 | 363.5 | 1,025 |
+
+The 429s took 0.5 ms at the median (p99 235 ms). k6 could not start 229 iterations in time.
+
+**Limits off**
+
+| Clients | Phase | 200 | 429 | 503 | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| normal | calm (40 s) | 8,001 | 0 | 0 | 3.1 | 8.0 | 67.4 | 546 |
+| normal | spike (20 s) | 1,721 | 0 | 2,279 | 140.5 | 679.7 | 975.4 | 1,730 |
+| abusive | spike | 24,140 | 0 | 31,823 | 126.5 | 644.6 | 949.8 | 5,324 |
+
+k6 could not start 4,026 iterations in time.
+
+**Reading it:**
+
+- **With limits, 99.3 % of normal requests succeeded during the spike (3,971 of 4,000); without, 43 % (1,721).** Without limits, the abusive clients' requests reached event-service and filled the per-service bulkhead (200 calls in flight). The gateway shed the excess with fast 503s, but it couldn't tell the clients apart, so normal clients lost more than half their requests.
+- **The limiter let through what it should:** 10 abusive clients × 20 req/s × 20 s + their bursts ≈ 4,400; 4,298 got through, and 55,360 were refused.
+- **Refusing isn't free.** Even with limits, normal clients' p95 rose from 8 to 368 ms during the spike. The gateway still accepts, checks (one Redis call each) and answers 3,000 refused requests a second, on the same 8 cores as k6, the service and Redis. In production the cheapest refusals happen even earlier (per-address limits in nginx or a CDN), and the gateway would have its own machine.
+- **First attempt, before a fix:** in the first run of this test, both settings failed almost completely during the spike (95 % and 99.7 % of normal requests got 503). Spring Cloud CircuitBreaker's implicit bulkhead (25 concurrent calls) rejected calls, and those rejections counted as circuit-breaker failures, so the circuit opened for everyone (ADR 0011). After raising the cap to 200 and making the breaker ignore bulkhead rejections, the breaker stayed closed in both runs above.

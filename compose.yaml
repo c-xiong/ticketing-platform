@@ -202,9 +202,13 @@ services:
       EVENT_SERVICE_2_URL: http://event-service-2:8082
       TICKET_SERVICE_URL: http://ticket-service:8084
       NOTIFICATION_SERVICE_URL: http://notification-service:8085
+      REDIS_HOST: redis                                  # rate limiters' token buckets
+      REDIS_DATABASE: 1                                  # apart from the services' keys
     ports:
       - "8080:8080"
     depends_on:
+      redis:
+        condition: service_healthy
       user-service:
         condition: service_healthy
       event-service-1:

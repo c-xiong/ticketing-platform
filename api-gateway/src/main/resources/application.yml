@@ -4,30 +4,123 @@ server:
 spring:
   application:
     name: api-gateway
+  data:
+    redis:                                # the rate limiters' token buckets
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      database: ${REDIS_DATABASE:0}
+      timeout: 500ms                      # a slow Redis must not stall every request (the limiter then lets it through)
   cloud:
     gateway:
       server:
         webflux:
+          httpclient:
+            connect-timeout: 1000         # ms; a dead host fails fast instead of after the OS timeout
+            response-timeout: 10s         # backstop; the circuit breakers' time limit (5 s) normally wins
           routes:
             # First matching route wins. "lb://name" = pick an instance of "name" via the load balancer.
+            #
+            # Filters on the API routes:
+            #   RequestRateLimiter  token bucket in Redis per user (verified JWT) or per client address;
+            #                       over the limit = 429 at once, the service never sees the request
+            #   CircuitBreaker      time limit + breaker per service; fallback = 503 problem+json
+            #   Retry (GET only)    transient failures retried twice with exponential backoff;
+            #                       never for POST etc., whose effects might not be safe to repeat
+
+            # Logging in: a tight limit per address against password guessing.
+            - id: auth-login
+              uri: ${USER_SERVICE_URL:http://localhost:8081}
+              predicates:
+                - Path=/api/auth/login
+                - Method=POST
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@userOrAddressKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${LOGIN_RATE_LIMIT_RATE:1}
+                    redis-rate-limiter.burstCapacity: ${LOGIN_RATE_LIMIT_BURST:10}
+                - name: CircuitBreaker
+                  args:
+                    name: user-service
+                    fallbackUri: forward:/fallback/user-service
             - id: user-service
               uri: ${USER_SERVICE_URL:http://localhost:8081}
               predicates:
                 - Path=/api/auth/**,/api/users/**,/.well-known/**
+              filters:
+                - &api-rate-limit
+                  name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@userOrAddressKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${RATE_LIMIT_RATE:20}     # tokens added per second
+                    redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:40}    # bucket size = largest burst
+                - name: CircuitBreaker
+                  args:
+                    name: user-service
+                    fallbackUri: forward:/fallback/user-service
+                - &get-retry
+                  name: Retry
+                  args:
+                    retries: 2
+                    methods: GET
+                    series: SERVER_ERROR            # any 5xx (a GET is safe to repeat)
+                    exceptions: java.io.IOException,java.util.concurrent.TimeoutException
+                    backoff:
+                      firstBackoff: 50ms
+                      maxBackoff: 500ms
+                      factor: 2
+                      basedOnPreviousValue: false
+            # Taking a seat: the most contended write. A tighter limit per user than for reading.
+            - id: event-registration
+              uri: lb://event-service
+              predicates:
+                - Path=/api/events/*/registrations
+                - Method=POST
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@userOrAddressKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${REGISTRATION_RATE_LIMIT_RATE:2}
+                    redis-rate-limiter.burstCapacity: ${REGISTRATION_RATE_LIMIT_BURST:5}
+                - name: CircuitBreaker
+                  args:
+                    name: event-service
+                    fallbackUri: forward:/fallback/event-service
             - id: event-service
               uri: lb://event-service
               predicates:
                 - Path=/api/events/**,/api/registrations/**
+              filters:
+                - *api-rate-limit
+                - name: CircuitBreaker
+                  args:
+                    name: event-service
+                    fallbackUri: forward:/fallback/event-service
+                - *get-retry
             # Orders and the payment provider's webhook (authenticated by its signature, not a JWT).
             - id: ticket-service
               uri: ${TICKET_SERVICE_URL:http://localhost:8084}
               predicates:
                 - Path=/api/orders/**,/api/payments/**
+              filters:
+                - *api-rate-limit
+                - name: CircuitBreaker
+                  args:
+                    name: ticket-service
+                    fallbackUri: forward:/fallback/ticket-service
+                - *get-retry
             - id: notification-service
               uri: ${NOTIFICATION_SERVICE_URL:http://localhost:8085}
               predicates:
                 - Path=/api/notifications/**
-            # Health of each service through the gateway (the frontend shows it).
+              filters:
+                - *api-rate-limit
+                - name: CircuitBreaker
+                  args:
+                    name: notification-service
+                    fallbackUri: forward:/fallback/notification-service
+                - *get-retry
+            # Health of each service through the gateway (the frontend shows it). Not limited.
             - id: user-health
               uri: ${USER_SERVICE_URL:http://localhost:8081}
               predicates:
@@ -70,11 +163,26 @@ spring:
         path:
           default: /actuator/health
 
+app:
+  jwt:                                    # to key rate limits by a verified user id (RateLimitConfig)
+    issuer: ticketing-user-service
+    audience: ticketing-api
+    jwk-set-uri: ${JWK_SET_URI:${USER_SERVICE_URL:http://localhost:8081}/.well-known/jwks.json}
+  resilience:                             # circuit breakers, see ResilienceConfig
+    timeout: ${DOWNSTREAM_TIMEOUT:5s}
+    window: 20
+    min-calls: 10
+    slow-call: 2s
+    open-for: 10s
+
 management:
   endpoints:
     web:
       exposure:
-        include: health,info,gateway
+        include: health,info,gateway,prometheus,circuitbreakers
   endpoint:
     health:
       show-details: always
+  health:
+    redis:
+      enabled: false                      # Redis down = rate limiting off, not the gateway down

@@ -139,7 +139,11 @@ export default function App() {
       }
     } catch (err) {
       const code = err instanceof ApiError ? err.problem?.code : undefined
-      const message = (code && registerMessages[code]) ?? (err instanceof Error ? err.message : String(err))
+      const status = err instanceof ApiError ? err.status : undefined
+      const message = (code && registerMessages[code])
+        ?? (status === 429 ? 'Too many attempts — wait a few seconds and try again' : undefined)   // gateway rate limit
+        ?? (status === 503 ? 'Registration is temporarily unavailable, please try again shortly' : undefined)
+        ?? (err instanceof Error ? err.message : String(err))
       setRegisterStatus((s) => ({ ...s, [eventId]: message }))
     }
   }

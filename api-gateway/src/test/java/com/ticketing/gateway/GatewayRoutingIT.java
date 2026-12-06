@@ -21,6 +21,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -31,7 +32,9 @@ import com.sun.net.httpserver.HttpServer;
  * request with their own name, so the test can see which instance served it.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "spring.cloud.loadbalancer.health-check.interval=500ms")
+        properties = {"spring.cloud.loadbalancer.health-check.interval=500ms",
+                "RATE_LIMIT_RATE=10000", "RATE_LIMIT_BURST=10000"})   // routing is tested here, not limits
+@Import(RedisTestConfiguration.class)
 class GatewayRoutingIT {
 
     static final HttpServer USER = stub("user-service");

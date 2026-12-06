@@ -1,0 +1,41 @@
+### Rate limits and circuit breakers at the gateway. Run against the "local" environment (gateway on 8080).
+### Watch the token buckets:  docker compose exec redis redis-cli -n 1 --scan --pattern 'request_rate_limiter*'
+### (in the IDE setup the gateway uses Redis database 0: drop "-n 1")
+
+### Anonymous request: counted against your address. Look at the X-RateLimit-Remaining response header.
+GET {{gateway}}/api/events?size=1
+
+> {%
+    client.test("200 with rate-limit headers", () => {
+        client.assert(response.status === 200);
+        client.assert(response.headers.valueOf("X-RateLimit-Remaining") !== null);
+    });
+%}
+
+### Another "client": nginx sets X-Real-IP in Docker; here we set it by hand. Its own bucket (Remaining back at the top).
+GET {{gateway}}/api/events?size=1
+X-Real-IP: 203.0.113.99
+
+### Log in: counted against the user id from now on (the gateway verifies the token's signature first).
+POST {{gateway}}/api/auth/login
+Content-Type: application/json
+
+{ "email": "alice@example.com", "password": "password123" }
+
+> {% client.global.set("userToken", response.body.accessToken); %}
+
+###
+GET {{gateway}}/api/registrations/mine
+Authorization: Bearer {{userToken}}
+
+### Over the limit: run this one ~50 times quickly (or use the k6 spike test). After the burst of 40: 429, at once.
+GET {{gateway}}/api/events?size=1
+X-Real-IP: 203.0.113.100
+
+### Circuit breakers: state, failure rate and slow-call rate per service
+GET {{gateway}}/actuator/circuitbreakers
+
+### Fallback: stop a service (docker compose stop notification-service), then call it:
+### 503 application/problem+json with Retry-After instead of a hanging request or a raw 500
+GET {{gateway}}/api/notifications/mine
+Authorization: Bearer {{userToken}}
