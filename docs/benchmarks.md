@@ -186,3 +186,26 @@ Read controls: redis 1091 ms burst / p95 766 ms; redis-stream 1019 ms / p95 485 
 - **Taking the database write off the request removes the tail:** p95 1019 → 63 ms and p99 1095 → 108 ms against synchronous redis; the whole burst finished in 290–470 ms in two of three runs. Compared with the database-only baseline (conditional): p95 823 → 63 ms, burst 1193 → 470 ms.
 - **Connection setup follows the server, not the other way round:** `http_req_connecting` max was 1–3 s in every synchronous run (SYN retransmissions) but 62 and 235 ms in two of the asynchronous runs. When request threads are freed quickly, the listen backlog doesn't overflow. Run 3 still had one 1 s retransmission (burst 1078 ms while its slowest request took 485 ms), so the effect is strong but not absolute on this machine.
 - **What the numbers don't show:** the user gets "seat held" at once, but the row and the `REGISTERED` status come later; that delay wasn't measured here. Under sustained load the queue could grow; consumer lag is the metric to watch, not yet exported.
+
+## 2026-12-06 — Paid purchases through a two-minute Kafka outage
+
+**Question:** if Kafka is unavailable while customers pay, is any confirmation lost or applied twice, and how long does the system take to catch up?
+
+**Setup:** the whole `docker compose` stack (all services in containers, one Kafka 4.1.0 broker in KRaft mode, PostgreSQL 18, Redis 8) on the machine above. One paid event (60 seats); 50 newly registered users each register and wait for their order. Then `docker compose pause kafka` freezes the broker (connections hang, as in a network partition) for 120 s, and all 50 orders are paid through the gateway (the development payment simulator, which signs the notification and runs the real webhook path). After `unpause`, the run polls the event-service database until no registration is pending, then compares the four databases. Script: one run, not repeated; the numbers below are that run.
+
+| Check | Result |
+|---|---|
+| Payments answered `CONFIRMED` while Kafka was paused | 50 / 50 (2 s for all 50) |
+| `TicketConfirmed` rows waiting in ticket-service's outbox during the pause | 50 |
+| Registrations still `PENDING_PAYMENT` during the pause | 50 (expected: event-service hasn't heard yet) |
+| Outbox drained after resume | ≈ 1 s (last failed send 14:48:08 for a resume at 14:48:07) |
+| All registrations `CONFIRMED` after resume | 47 s |
+| Afterwards: confirmed orders / confirmed registrations / payment rows | 50 / 50 / 50 |
+| Afterwards: ticket emails (rows / distinct users) | 50 / 50 |
+| Afterwards: unpublished outbox rows | 0 |
+| Seats remaining | 10 of 60 (exactly 50 taken) |
+
+**Reading it:**
+
+- **Nothing lost, nothing twice.** Every payment taken during the outage reached event-service and notification-service exactly once in effect, and none was refused: the webhook needs only ticket-service's database.
+- **The 47 s is the consumer group, not the outbox.** The relay published the backlog within about a second of Kafka returning. event-service's two consumers had meanwhile lost their group membership; they rejoined with new member ids at 14:48:08, and the coordinator completed the rebalance only at 14:48:53, after the old members' sessions expired (Kafka's default `session.timeout.ms` is 45 s). A shorter session timeout (with a correspondingly shorter heartbeat interval) would cut this, at the cost of more false rebalances during GC pauses or slow polls; that trade-off was left at the default.
