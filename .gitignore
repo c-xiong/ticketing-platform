@@ -1,9 +1,7 @@
 # --- Private learning material (never published) ---
 CLAUDE.md
 .claude/
-docs/ROADMAP.md
-docs/progress.md
-docs/learn/
+docs/
 
 # --- Build output ---
 target/

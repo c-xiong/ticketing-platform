@@ -65,7 +65,7 @@ app:
     # pessimistic (SELECT ... FOR UPDATE), optimistic (version check + retry), or redis (a Lua
     # script in Redis admits at most as many requests as there are seats; only those reach the
     # database, which then takes the seat with the conditional update).
-    # All are correct; they differ in throughput and failure modes. See docs/benchmarks.md.
+    # All are correct; they differ in throughput and failure modes (scripts/bench/registration.sh).
     # Asynchronous: redis-stream (Lua takes the seat and appends to a Redis stream; a consumer
     # group writes the database) or kafka (same stream, relayed to Kafka; a Kafka listener writes
     # the database). The caller gets 202 and polls GET /api/events/{id}/registrations/me.
