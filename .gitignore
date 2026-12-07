@@ -19,4 +19,5 @@ frontend/dist/
 .env
 *.local
 frontend/public/icons.svg
+frontend/README.md
 /frontend/src/assets
